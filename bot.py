@@ -676,31 +676,37 @@ PEOPLE_SAVE_INTERVAL_SECONDS = 20
 MEMORY_TRIGGER_RE = re.compile(
     r"\bnhớ\b.{0,40}\b(?:nha|nhé|nhá|đi|giùm|hộ|là|rằng|đó|chưa)\b"
     r"|\bgọi\s+(?:t|tao|tui|tôi|mình|tớ|anh|chị|em|e|bố|mẹ)\s+(?:là|bằng)\b"
-    r"|\bxưng\b|\bđừng\s+gọi\b"
+    r"|\bxưng\b|\bđừng\s+(?:có\s+)?gọi\b|\bmày\s*tao\b|\bmài\s*tao\b"
+    r"|\bkhông\s+thích\b.{0,20}\b(?:gọi|xưng)\b|\b(?:gọi|xưng)\b.{0,30}\b(?:thô|khó chịu|kỳ|kì)\b"
     r"|\btên\s+(?:t|tao|tui|tôi|mình|tớ|thật)\b"
-    r"|\b(?:t|tao|tui|tôi|mình|tớ)\s+(?:là|tên|ở|sống|học|làm|thích|ghét|sinh)\b"
     r"|\bsinh\s+nhật\b",
     re.IGNORECASE,
 )
 MEMORY_SYSTEM_PROMPT = """Mày là BỘ NHỚ DÀI HẠN của Zun (một bot Discord nói chuyện như bạn bè). Nhận ghi nhớ cũ về MỘT người và đoạn chat mới giữa người đó với Zun, rồi cập nhật ghi nhớ.
 Trả về DUY NHẤT một object JSON đúng dạng, không thêm chữ nào khác:
-{"facts": ["..."], "last": "...", "call": "...", "self": "..."}
+{"facts": ["..."], "last": "...", "call": "...", "self": "...", "explicit": false}
 
 facts: tối đa 14 ý, mỗi ý một câu ngắn dưới 20 từ, viết thường, tiếng Việt. Chỉ giữ điều ĐÁNG NHỚ LÂU về người này do CHÍNH HỌ nói ra hoặc thể hiện rõ: tên/biệt danh muốn được gọi, tuổi, quê hay vùng sống (chung chung), học gì làm gì, sở thích, game hay chơi, thú cưng, bạn bè/người yêu của họ trong server, chuyện họ kể, kiểu nhắn tin đặc trưng, trò đùa riêng với Zun, điều họ ghét, kèo/lời hứa với Zun. Gộp ý trùng, sửa ý cũ nếu chat mới nói khác, bỏ ý vụn vặt hết giá trị, giữ lại ý cũ vẫn còn đúng.
+Chuyện xưng hô KHÔNG ghi vào facts (đã có call/self lo).
 CẤM: bịa hay suy diễn quá lời họ nói; coi câu chửi đùa/gán ghép là sự thật; ghi mật khẩu, token, số điện thoại, số tài khoản, địa chỉ nhà cụ thể. Chat mới không có gì đáng nhớ thì trả lại y nguyên facts cũ.
 
-last: một câu dưới 25 từ tóm tắt lần nói chuyện này xoay quanh chuyện gì.
+last: một câu dưới 30 từ tóm tắt lần nói chuyện này: hai bên nói chuyện gì, và Zun đã trả lời / khuyên / hứa / chọc gì đáng nhớ (để lần sau Zun biết mình đã nói gì với người này, không nói lặp, không hỏi lại).
 
 call / self: cách Zun nên GỌI người này và cách Zun TỰ XƯNG với riêng họ. CHỈ đổi khi có bằng chứng trong chat mới:
-- Họ yêu cầu rõ ("gọi t là chị", "xưng em đi", "đừng gọi t là m") -> làm đúng yêu cầu.
+- Họ YÊU CẦU RÕ ("gọi t là chị", "xưng em đi", "đừng gọi t là m", "đừng xưng t với tao") -> làm đúng yêu cầu và đặt "explicit": true. Họ chỉ nói không thích bị gọi "m/mày" mà không bảo gọi là gì -> call là "bạn", self là "tui", "explicit": true. Họ bảo quay lại bình thường ("cứ gọi t là m đi") -> call "", self "", "explicit": true.
 - Họ dùng NHẤT QUÁN một cặp xưng hô khác t-m khi nói với Zun -> Zun đáp lại cho hợp vai: họ xưng "anh" gọi Zun "em/chú" -> call "anh", self "em"; họ xưng "chị" -> call "chị", self "em"; họ xưng "em/e" gọi Zun "anh" -> call "em", self "anh"; họ xưng "tui/tôi/tớ/mình" gọi Zun "ông/bà/bạn/cậu" -> self "tui", call "bà" nếu tên hay cách nói cho thấy họ là nữ, "ông" nếu là nam, không đoán được thì "bạn".
 - Họ xưng t/tao gọi m/mày, hoặc không rõ -> giữ nguyên giá trị cũ (chưa có thì để chuỗi rỗng "", nghĩa là mặc định t-m).
-call và self mỗi cái tối đa 3 từ."""
+call và self mỗi cái tối đa 3 từ.
+explicit: true CHỈ KHI trong đoạn chat mới người này yêu cầu rõ về xưng hô như trên; còn lại false."""
 
 people_memory = {}                       # user id (str) -> record trí nhớ
 guild_lazy = {}                          # guild id (str) -> mức lười do chủ bot đặt bằng /luoi
 _people_pending = defaultdict(int)       # user id -> số lượt chat chưa được ghi nhớ
 _people_updating = set()                 # user id đang chạy ghi nhớ, tránh chạy chồng
+_people_last = {}                        # user id -> (mốc lượt chat cuối, key memory) để tóm tắt khi họ ngừng nhắn
+_people_convo = defaultdict(int)         # user id -> số lượt trong cuộc trò chuyện đang diễn ra
+PEOPLE_IDLE_FLUSH_SECONDS = max(60, int(os.getenv("MEMORY_IDLE_SECONDS", "240") or 240))
+PEOPLE_HISTORY = 5                       # số lần nói chuyện gần nhất giữ tóm tắt
 _people_dirty = False                    # có thay đổi chưa ghi file
 _people_loaded_ok = False                # đã nạp được dữ liệu thật (file local / backup DM) -> mới được đè backup
 
@@ -730,6 +736,10 @@ def _clean_person(value):
     for item in value.get("tail") or []:
         if isinstance(item, dict) and item.get("role") in ("user", "assistant") and item.get("content"):
             tail.append({"role": item["role"], "content": _clean_short(item["content"], 240)})
+    hist = []
+    for item in value.get("hist") or []:
+        if isinstance(item, (list, tuple)) and len(item) == 2 and isinstance(item[0], int) and item[1]:
+            hist.append([item[0], _clean_short(item[1], 200)])
     try:
         seen = int(value.get("seen", 0))
         count = max(0, int(value.get("count", 0)))
@@ -742,6 +752,7 @@ def _clean_person(value):
         "locked": bool(value.get("locked")),
         "facts": facts[:PEOPLE_MAX_FACTS],
         "last": _clean_short(value.get("last"), 200),
+        "hist": hist[-PEOPLE_HISTORY:],
         "tail": tail[-PEOPLE_TAIL_MSGS:],
         "seen": seen,
         "count": count,
@@ -808,9 +819,39 @@ def save_people_memory():
         log.error("Không save được people_memory.json: %s", exc)
 
 
+def flush_idle_people():
+    """Ai ngừng nhắn vài phút = hết cuộc trò chuyện: tóm lại đã nói gì với người đó (1 lượt AI nhỏ).
+
+    Tóm CẢ cuộc trò chuyện vừa xong (không chỉ mấy lượt cuối). Chào 1 câu rồi thôi, hoặc lượt cuối
+    đã được ghi nhớ rồi, thì khỏi gọi AI.
+    """
+    now = time.time()
+    started = 0
+    for uid, (stamp, key) in list(_people_last.items()):
+        if now - stamp < PEOPLE_IDLE_FLUSH_SECONDS:
+            continue
+        _people_last.pop(uid, None)
+        turns = _people_convo.pop(uid, 0)
+        pending = _people_pending.get(uid, 0)
+        if turns < 2 or pending < 1 or uid in _people_updating or not gemini_keys_available():
+            continue
+        transcript = list(memory.get(key) or ())[-min(turns * 2, 24):]
+        if not transcript:
+            continue
+        _people_updating.add(uid)
+        _people_pending[uid] = 0
+        asyncio.create_task(_update_person_memory(uid, transcript))
+        started += 1
+    return started
+
+
 async def people_save_loop():
     while not bot.is_closed():
         await asyncio.sleep(PEOPLE_SAVE_INTERVAL_SECONDS)
+        try:
+            flush_idle_people()
+        except Exception as exc:
+            log.warning("Tóm tắt cuối cuộc trò chuyện lỗi (%s)", type(exc).__name__)
         if _people_dirty:
             save_people_memory()
 
@@ -860,7 +901,13 @@ def person_context(user_id, include_tail=False):
         lines.append(f"- lần cuối nói chuyện: {_ago_text(gap)}")
     lines.extend(f"- {fact}" for fact in record["facts"])
     if record["last"]:
-        lines.append(f"- lần trước nói về: {record['last']}")
+        lines.append(f"- lần nói chuyện gần nhất: {record['last']}")
+    older = [item for item in record["hist"] if item[1] != record["last"]][-3:]
+    if older:
+        lines.append("- mấy lần trước nữa: " + "; ".join(
+            f"{datetime.datetime.fromtimestamp(ts, datetime.timezone(datetime.timedelta(hours=7))).strftime('%d/%m')} {text}"
+            for ts, text in older
+        ))
     if include_tail and record["tail"]:
         lines.append("Mấy câu gần nhất giữa hai đứa (lần trước):")
         lines.extend(
@@ -917,6 +964,8 @@ def note_person_exchange(user, prompt, answer, key):
     _people_dirty = True
     uid = str(user.id)
     _people_pending[uid] += 1
+    _people_convo[uid] += 1
+    _people_last[uid] = (time.time(), key)
     due = _people_pending[uid] >= MEMORY_UPDATE_EVERY
     if (due or MEMORY_TRIGGER_RE.search(prompt or "")) and uid not in _people_updating:
         _people_updating.add(uid)
@@ -962,16 +1011,27 @@ async def _update_person_memory(uid, transcript):
                 if fact and fact not in facts and not SECRET_LIKE_RE.search(fact):
                     facts.append(fact)
             record["facts"] = facts[:PEOPLE_MAX_FACTS]
-        if isinstance(data.get("last"), str):
+        if isinstance(data.get("last"), str) and data["last"].strip():
             record["last"] = _clean_short(data["last"], 200)
-        if not record["locked"]:
+            stamp = int(time.time())
+            if record["hist"] and stamp - record["hist"][-1][0] < 1800:
+                record["hist"][-1] = [stamp, record["last"]]   # vẫn là cuộc trò chuyện đó, cập nhật tóm tắt
+            else:
+                record["hist"].append([stamp, record["last"]])
+            record["hist"] = record["hist"][-PEOPLE_HISTORY:]
+        # Người ta YÊU CẦU RÕ cách xưng hô thì làm theo và KHOÁ lại, AI không tự đoán đổi nữa
+        # (chỉ đổi khi họ yêu cầu lần khác hoặc dùng /xungho). Không yêu cầu thì mới được tự nhận.
+        explicit = data.get("explicit") is True
+        if explicit or not record["locked"]:
             for field in ("call", "self"):
                 value = data.get(field)
                 if isinstance(value, str) and len(value.split()) <= 3:
                     record[field] = _clean_short(value, 20).lower()
+            if explicit:
+                record["locked"] = bool(record["call"] or record["self"])
         _people_dirty = True
-        log.info("Ghi nhớ về %s: %s ý, xưng hô %s/%s", record["name"], len(record["facts"]),
-                 record["self"] or "t", record["call"] or "m")
+        log.info("Ghi nhớ về %s: %s ý, xưng hô %s/%s%s", record["name"], len(record["facts"]),
+                 record["self"] or "t", record["call"] or "m", " (khoá theo yêu cầu)" if record["locked"] else "")
     except AllKeysExhaustedError:
         pass
     except Exception as exc:
@@ -7055,7 +7115,7 @@ async def slash_trinho(interaction: discord.Interaction, nguoi: discord.User = N
     if not record["facts"]:
         lines.append("• chưa có gì đáng nhớ")
     if record["last"]:
-        lines.append(f"lần trước nói về: {record['last']}")
+        lines.append(f"lần nói chuyện gần nhất: {record['last']}")
     lines.append("xoá hết thì dùng `/reset` chọn *tất cả*")
     await interaction.response.send_message("\n".join(lines)[:1900], ephemeral=True)
 
