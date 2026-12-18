@@ -566,13 +566,30 @@ def parse_duration(text, default_minutes=10):
     return min(delta, datetime.timedelta(days=28)), label
 
 
+# Câu HỎI / kể chuyện về mute-ban ("bot nào mute đấy", "sao nó bị mute", "ai ban thằng kia") không phải lệnh.
+MODERATION_QUESTION_RE = re.compile(
+    r"\b(?:bi|ai|sao|nao|gi|khong|ko|chua|ha|vay|day|the nao|lam sao|da|vua|moi|hoi|luc)\b"
+)
+
+
 def owner_moderation_action(message, prompt):
-    """Nhận ?mute/?ban hoặc câu tự nhiên có gọi Zun; không nhận lệnh từ người khác."""
+    """Nhận ?mute/?ban, hoặc câu RA LỆNH tự nhiên "Zun mute/ban @user"; không nhận lệnh từ người khác.
+
+    Câu tự nhiên chỉ tính là lệnh khi có @người cần xử và không phải câu hỏi. Còn lại (hỏi ai mute,
+    kể chuyện bị mute, "mute thằng này" khi reply) trả None để rơi xuống AI + trợ lý admin hiểu ngữ cảnh.
+    """
     raw = (message.content or "").strip().lower()
-    raw_prompt = (prompt or "").lower()
-    if raw.startswith("?mute") or re.search(r"(?<!\w)(?:mute|timeout)(?!\w)", raw_prompt):
+    if raw.startswith("?mute"):
         return "mute"
-    if raw.startswith("?ban") or re.search(r"(?<!\w)ban(?!\w)", raw_prompt):
+    if raw.startswith("?ban"):
+        return "ban"
+    raw_prompt = (prompt or "").lower()
+    has_target = any(u != bot.user for u in getattr(message, "mentions", ()) or ())
+    if not has_target or "?" in raw_prompt or MODERATION_QUESTION_RE.search(normalize_chat_text(raw_prompt)):
+        return None
+    if re.search(r"(?<!\w)(?:mute|timeout)(?!\w)", raw_prompt):
+        return "mute"
+    if re.search(r"(?<!\w)ban(?!\w)", raw_prompt):
         return "ban"
     return None
 
@@ -4339,6 +4356,26 @@ async def ai_chat(gid, key, prompt, extra_context="", user_name="", image_blocks
                 + "\nDòng có ✅ là ĐÃ XẢY RA THẬT trên server (mute/đổi tên/role... đã ăn). "
                   "TUYỆT ĐỐI không chối, không nói 'chém thôi/chưa làm được'.]"
             )
+    # Hỏi chuyện mute/ban/timeout: chỉ nói sự thật, không nhận vơ việc Zun không làm.
+    # Xét cả 2 lượt ngay trước để câu nối kiểu "đang hỏi", "thế ai" vẫn giữ đúng chủ đề.
+    mod_topic = " ".join(
+        [prompt or ""] + [m["content"] for m in list(memory[key])[-4:] if isinstance(m.get("content"), str)]
+    )
+    if re.search(r"\b(?:mute|timeout|time out|ban|kick|cam chat|khoa mom)\b", normalize_chat_text(mod_topic)):
+        did_any = bool(admin_action_log.get(channel_id))
+        chat_rule += (
+            "\n[SỰ THẬT về mute/ban: Zun CHỈ mute/ban khi boss ra lệnh. "
+            + ("Những lần Zun đã làm trong kênh này nằm ở mục hành động quản trị phía trên (chỉ boss thấy mục đó). "
+               if did_any else "Gần đây Zun CHƯA mute/ban ai trong kênh này. ")
+            + "Việc không do Zun làm thì CẤM nhận vơ kiểu 'bot t đấy', cấm bịa tên bot khác. "
+            "Người ta hỏi 'ai / bot nào mute' thì CHỈ nói theo cái thấy được trong ảnh hoặc đoạn chat: "
+            "NẾU ảnh có dòng \"This can't be posted because it contains content blocked\" kèm khung \"Timed Out\" "
+            "thì đó là AutoMod CÓ SẴN của Discord do admin server cài (gõ từ bị cấm thì tin bị chặn và tự dính timeout), "
+            "không phải bot nào. KHÔNG có ảnh hay bằng chứng như vậy thì cấm đoán bừa (kể cả đoán AutoMod): "
+            "nói thẳng là t không mute và không biết ai làm, muốn biết thì xem Audit Log của server. "
+            "Bị hỏi dồn ('đang hỏi', 'thế ai') thì nhắc lại đúng điều Zun vừa trả lời ở lượt trước cho rõ hơn "
+            "(ảnh ở lượt trước vẫn là bằng chứng, dù lượt này không gửi lại ảnh), không lảng, không đổi ý.]"
+        )
     serious = code_mode or help_mode or factual or bool(image_blocks) or bool(
         extra_context and "[Nội dung file" in extra_context
     )
