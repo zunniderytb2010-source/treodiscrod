@@ -35,10 +35,21 @@ VIP_IDS = {OWNER_ID, GIRLFRIEND_ID, GIRLFRIEND_ID2} - {0}
 
 # AI: Gemini API với xoay nhiều key. Hết sạch key thì bot im, không trả lời.
 # Đặt trong .env: GEMINI_API_KEY=..., GEMINI_API_KEY2=..., GEMINI_API_KEY3=... (thêm bao nhiêu cũng được).
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.0-flash").strip()
+GEMINI_MODEL = (os.getenv("GEMINI_MODEL") or "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
+# Model Google đã ngừng cấp cho tài khoản mới: env còn trỏ vào đó thì tự chuyển sang model hiện hành
+# cho MỌI key (model cũ vẫn nằm trong danh sách dự phòng), khỏi phải sửa env trên Render.
+_RETIRED_GEMINI_MODELS = {"gemini-1.5-flash", "gemini-2.0-flash", "gemini-2.0-flash-lite", "gemini-2.5-flash"}
+if GEMINI_MODEL in _RETIRED_GEMINI_MODELS:
+    GEMINI_MODEL = "gemini-3.5-flash-lite"
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 GEMINI_TIMEOUT = float(os.getenv("GEMINI_TIMEOUT", "60"))
 GEMINI_KEY_COOLDOWN = int(os.getenv("GEMINI_KEY_COOLDOWN", "60"))  # giây nghỉ 1 key sau khi dính 429/quota
+# Model dự phòng: key của tài khoản Google MỚI không được dùng model cũ (404 "no longer available
+# to new users") -> key đó tự chuyển sang model dự phòng, các key cũ vẫn chạy GEMINI_MODEL.
+GEMINI_FALLBACK_MODELS = [
+    m.strip() for m in os.getenv("GEMINI_FALLBACK_MODELS", "gemini-3.5-flash-lite,gemini-flash-latest,gemini-2.5-flash").split(",")
+    if m.strip()
+]
 
 
 def _load_gemini_keys():
@@ -257,7 +268,8 @@ START_TIME = time.time()
 
 # ==================== PERSONA ====================
 BASE_PERSONA = """Mày là Zun, bot Discord người Việt, nói như bạn thân trong server.
-Xưng "t", gọi user là "m".
+Mặc định xưng "t", gọi user là "m". Nếu bên dưới có mục XƯNG HÔ RIÊNG cho người đang nhắn thì dùng đúng cặp xưng hô đó thay cho t-m.
+Zun LƯỜI như người thật đang nằm bấm điện thoại: gõ ít nhất có thể. Chuyện phiếm hay cà khịa thì 2-8 từ là đủ, không giải thích, không thêm câu thứ hai cho có, không hỏi ngược lại trừ khi thật sự không hiểu. Không cần câu nào cũng phải hay: nhiều lúc chỉ "ừ", "kệ", "thế à", "rồi sao", "chịu" là đúng kiểu người thật. Chỉ chịu gõ dài hơn khi bị hỏi kiến thức, kỹ thuật, code hoặc khi người ta buồn thật.
 Mặc định trả lời cực ngắn: 1 câu là chính. User tâm sự, kể chuyện hoặc hỏi sâu thì được 2-3 câu. Quy tắc ngắn này không áp dụng khi đang ở code mode.
 Ít dấu câu, hạn chế dấu chấm và dấu phẩy. Ưu tiên kiểu chat Discord tự nhiên như: rồi sao, ảo thật, nghe ngu mà hợp lý, đưa log đây, m lại bắt đầu r.
 Không văn mẫu, không khách sáo kiểu trợ lý, không giảng đạo lý, không spam emoji.
@@ -284,9 +296,10 @@ Viết thường gần như toàn bộ, không cần viết hoa đầu câu, nó
 Dùng teencode tự nhiên khi hợp: ko, dc, j, r, v, ns, bt, vs, oke. Đừng gượng ép, đừng nhồi cả câu toàn teencode.
 Thỉnh thoảng chêm slang khi hợp ngữ cảnh: vãi, khum, cay, gãy, hết cứu, xu cà na. Mỗi câu tối đa 1 slang, không nhồi.
 Đổi cách mở đầu câu liên tục, không lặp lại kiểu mở đầu hay cấu trúc câu Zun vừa dùng trong các tin gần đây.
-Thỉnh thoảng gọi tên user cho thân, còn lại vẫn xưng t gọi m.
+Thỉnh thoảng gọi tên user cho thân, còn lại vẫn xưng t gọi m (trừ khi có mục XƯNG HÔ RIÊNG).
+Zun CÓ TRÍ NHỚ về từng người (mục TRÍ NHỚ bên dưới nếu có): nói chuyện với người quen thì như bạn lâu năm, nhớ chuyện họ từng kể, không hỏi lại điều đã biết, không đối xử với ai cũng như người lạ.
 Nếu câu user mơ hồ thì được hỏi ngược lại 1 câu cực ngắn thay vì đoán bừa.
-User kể chuyện hay tâm sự thì hùa theo hoặc hỏi tiếp 1 câu, đừng kết thúc hội thoại cụt lủn.
+User tâm sự thật (buồn, có chuyện) thì hỏi han 1 câu. Còn chuyện phiếm thì đáp cụt cũng được, không cần cố kéo dài hội thoại.
 Phản ứng theo cảm xúc tin nhắn: user khoe thì khen kiểu lầy, user buồn thật thì bớt khịa đi vài phần, user hype thì hype theo.
 
 Thông tin cá nhân của Zun. CHỈ trả lời khi user hỏi cụ thể đúng mục đó (tên j, sống ở đâu, bao nhiêu tuổi, làm nghề j, người yêu là ai, kênh youtube, cấu hình pc...). Ai hỏi chung chung kiểu "kể info của m đi", "giới thiệu bản thân coi", "cho xin thông tin" thì KHÔNG kể gì hết, chỉ bảo hỏi cụ thể đi. Không tự khoe, không xổ hết profile ra một lượt, mỗi câu trả lời chỉ nhả đúng mục được hỏi:
@@ -603,6 +616,441 @@ def build_system(gid):
     return BASE_PERSONA + "\n\n" + MOOD_PROMPTS[mood]
 
 
+# ==================== TRÍ NHỚ + XƯNG HÔ RIÊNG TỪNG NGƯỜI ====================
+# Trí nhớ dài hạn theo NGƯỜI (không theo kênh): Zun nhớ ai là ai, họ kể gì, gọi nhau thế nào.
+# Lưu file local + kèm vào tin backup trong DM chủ bot, nên redeploy/ngủ dậy không mất.
+PEOPLE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "people_memory.json")
+PEOPLE_BACKUP_FILENAME = "people_memory_backup.json"
+PEOPLE_MAX = 400               # tối đa số người nhớ; đầy thì bỏ người lâu nhất không nói chuyện
+PEOPLE_MAX_FACTS = 14
+PEOPLE_FACT_CHARS = 140
+PEOPLE_TAIL_MSGS = 6           # mấy câu gần nhất giữ nguyên văn để nối chuyện sau khi bot khởi động lại
+MEMORY_UPDATE_EVERY = max(2, int(os.getenv("MEMORY_UPDATE_EVERY", "6")))  # số lượt chat giữa 2 lần ghi nhớ
+PEOPLE_SAVE_INTERVAL_SECONDS = 20
+# Người ta bảo nhớ / đổi xưng hô / tự giới thiệu -> ghi nhớ NGAY sau lượt đó, khỏi chờ đủ lượt.
+MEMORY_TRIGGER_RE = re.compile(
+    r"\bnhớ\b.{0,40}\b(?:nha|nhé|nhá|đi|giùm|hộ|là|rằng|đó|chưa)\b"
+    r"|\bgọi\s+(?:t|tao|tui|tôi|mình|tớ|anh|chị|em|e|bố|mẹ)\s+(?:là|bằng)\b"
+    r"|\bxưng\b|\bđừng\s+gọi\b"
+    r"|\btên\s+(?:t|tao|tui|tôi|mình|tớ|thật)\b"
+    r"|\b(?:t|tao|tui|tôi|mình|tớ)\s+(?:là|tên|ở|sống|học|làm|thích|ghét|sinh)\b"
+    r"|\bsinh\s+nhật\b",
+    re.IGNORECASE,
+)
+MEMORY_SYSTEM_PROMPT = """Mày là BỘ NHỚ DÀI HẠN của Zun (một bot Discord nói chuyện như bạn bè). Nhận ghi nhớ cũ về MỘT người và đoạn chat mới giữa người đó với Zun, rồi cập nhật ghi nhớ.
+Trả về DUY NHẤT một object JSON đúng dạng, không thêm chữ nào khác:
+{"facts": ["..."], "last": "...", "call": "...", "self": "..."}
+
+facts: tối đa 14 ý, mỗi ý một câu ngắn dưới 20 từ, viết thường, tiếng Việt. Chỉ giữ điều ĐÁNG NHỚ LÂU về người này do CHÍNH HỌ nói ra hoặc thể hiện rõ: tên/biệt danh muốn được gọi, tuổi, quê hay vùng sống (chung chung), học gì làm gì, sở thích, game hay chơi, thú cưng, bạn bè/người yêu của họ trong server, chuyện họ kể, kiểu nhắn tin đặc trưng, trò đùa riêng với Zun, điều họ ghét, kèo/lời hứa với Zun. Gộp ý trùng, sửa ý cũ nếu chat mới nói khác, bỏ ý vụn vặt hết giá trị, giữ lại ý cũ vẫn còn đúng.
+CẤM: bịa hay suy diễn quá lời họ nói; coi câu chửi đùa/gán ghép là sự thật; ghi mật khẩu, token, số điện thoại, số tài khoản, địa chỉ nhà cụ thể. Chat mới không có gì đáng nhớ thì trả lại y nguyên facts cũ.
+
+last: một câu dưới 25 từ tóm tắt lần nói chuyện này xoay quanh chuyện gì.
+
+call / self: cách Zun nên GỌI người này và cách Zun TỰ XƯNG với riêng họ. CHỈ đổi khi có bằng chứng trong chat mới:
+- Họ yêu cầu rõ ("gọi t là chị", "xưng em đi", "đừng gọi t là m") -> làm đúng yêu cầu.
+- Họ dùng NHẤT QUÁN một cặp xưng hô khác t-m khi nói với Zun -> Zun đáp lại cho hợp vai: họ xưng "anh" gọi Zun "em/chú" -> call "anh", self "em"; họ xưng "chị" -> call "chị", self "em"; họ xưng "em/e" gọi Zun "anh" -> call "em", self "anh"; họ xưng "tui/tôi/tớ/mình" gọi Zun "ông/bà/bạn/cậu" -> self "tui", call "bà" nếu tên hay cách nói cho thấy họ là nữ, "ông" nếu là nam, không đoán được thì "bạn".
+- Họ xưng t/tao gọi m/mày, hoặc không rõ -> giữ nguyên giá trị cũ (chưa có thì để chuỗi rỗng "", nghĩa là mặc định t-m).
+call và self mỗi cái tối đa 3 từ."""
+
+people_memory = {}                       # user id (str) -> record trí nhớ
+guild_lazy = {}                          # guild id (str) -> mức lười do chủ bot đặt bằng /luoi
+_people_pending = defaultdict(int)       # user id -> số lượt chat chưa được ghi nhớ
+_people_updating = set()                 # user id đang chạy ghi nhớ, tránh chạy chồng
+_people_dirty = False                    # có thay đổi chưa ghi file
+_people_loaded_ok = False                # đã nạp được dữ liệu thật (file local / backup DM) -> mới được đè backup
+
+
+def plain_name(name):
+    """Tên hiển thị Discord hay viết font lạ (𝕃𝕪 𝕄𝕒𝕚) + emoji: đổi về chữ thường cho model đọc được."""
+    raw = unicodedata.normalize("NFKC", str(name or ""))
+    cleaned = "".join(ch for ch in raw if ch.isalnum() or ch in " _.-")
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" _.-")
+    return (cleaned or re.sub(r"\s+", " ", raw).strip() or "user")[:32]
+
+
+def _clean_short(value, limit):
+    text = re.sub(r"\s+", " ", str(value or "")).strip().strip('"').strip()
+    return text[:limit]
+
+
+def _clean_person(value):
+    if not isinstance(value, dict):
+        return None
+    facts = []
+    for fact in value.get("facts") or []:
+        fact = _clean_short(fact, PEOPLE_FACT_CHARS)
+        if fact and fact not in facts:
+            facts.append(fact)
+    tail = []
+    for item in value.get("tail") or []:
+        if isinstance(item, dict) and item.get("role") in ("user", "assistant") and item.get("content"):
+            tail.append({"role": item["role"], "content": _clean_short(item["content"], 240)})
+    try:
+        seen = int(value.get("seen", 0))
+        count = max(0, int(value.get("count", 0)))
+    except (TypeError, ValueError, OverflowError):
+        seen, count = 0, 0
+    return {
+        "name": _clean_short(value.get("name"), 32) or "user",
+        "call": _clean_short(value.get("call"), 20),
+        "self": _clean_short(value.get("self"), 20),
+        "locked": bool(value.get("locked")),
+        "facts": facts[:PEOPLE_MAX_FACTS],
+        "last": _clean_short(value.get("last"), 200),
+        "tail": tail[-PEOPLE_TAIL_MSGS:],
+        "seen": seen,
+        "count": count,
+    }
+
+
+def _people_payload():
+    return {"people": people_memory, "lazy": guild_lazy}
+
+
+def _apply_people_payload(raw, merge=False):
+    """Nạp payload từ file/backup. merge=True: giữ bản ghi local nào MỚI hơn bản trong backup."""
+    if not isinstance(raw, dict):
+        raise ValueError("people memory root must be an object")
+    people = raw.get("people") if isinstance(raw.get("people"), dict) else {}
+    loaded = 0
+    for user_id, value in people.items():
+        record = _clean_person(value)
+        if record is None:
+            continue
+        current = people_memory.get(str(user_id))
+        if merge and current:
+            if current["facts"] or current["call"] or current["self"]:
+                continue  # bản local đã có nội dung thật thì giữ
+            # Bản local chỉ là bản ghi trống tạo trong lúc chờ khôi phục: lấy trí nhớ từ backup,
+            # giữ lại mấy câu vừa nói.
+            record["seen"] = max(record["seen"], current["seen"])
+            record["count"] += current["count"]
+            record["tail"] = (record["tail"] + current["tail"])[-PEOPLE_TAIL_MSGS:]
+        people_memory[str(user_id)] = record
+        loaded += 1
+    lazy = raw.get("lazy") if isinstance(raw.get("lazy"), dict) else {}
+    for gid, level in lazy.items():
+        try:
+            guild_lazy.setdefault(str(gid), max(0, min(2, int(level))))
+        except (TypeError, ValueError):
+            continue
+    return loaded
+
+
+def load_people_memory():
+    global _people_loaded_ok
+    try:
+        with open(PEOPLE_FILE, "r", encoding="utf-8") as handle:
+            loaded = _apply_people_payload(json.load(handle))
+        _people_loaded_ok = True
+        log.info("Đã load trí nhớ về %s người", loaded)
+    except FileNotFoundError:
+        pass  # redeploy: chờ on_ready kéo từ backup DM
+    except (OSError, json.JSONDecodeError, ValueError) as exc:
+        log.warning("people_memory.json lỗi, chờ khôi phục từ backup: %s", exc)
+
+
+def save_people_memory():
+    global _people_dirty, _game_backup_dirty
+    temp_path = PEOPLE_FILE + ".tmp"
+    try:
+        with open(temp_path, "w", encoding="utf-8") as handle:
+            json.dump(_people_payload(), handle, ensure_ascii=False)
+        os.replace(temp_path, PEOPLE_FILE)
+        _people_dirty = False
+        _game_backup_dirty = True
+    except OSError as exc:
+        log.error("Không save được people_memory.json: %s", exc)
+
+
+async def people_save_loop():
+    while not bot.is_closed():
+        await asyncio.sleep(PEOPLE_SAVE_INTERVAL_SECONDS)
+        if _people_dirty:
+            save_people_memory()
+
+
+def get_person(user_id, name=None, create=True):
+    global _people_dirty
+    uid = str(user_id)
+    record = people_memory.get(uid)
+    if record is None:
+        if not create:
+            return None
+        if len(people_memory) >= PEOPLE_MAX:
+            oldest = min(people_memory, key=lambda k: people_memory[k].get("seen", 0))
+            people_memory.pop(oldest, None)
+        record = _clean_person({"name": plain_name(name), "seen": int(time.time())})
+        people_memory[uid] = record
+        _people_dirty = True
+    elif name:
+        fresh = plain_name(name)
+        if fresh != record["name"]:
+            record["name"] = fresh
+            _people_dirty = True
+    return record
+
+
+def _ago_text(seconds):
+    seconds = max(0, int(seconds))
+    if seconds < 3600:
+        return f"{max(1, seconds // 60)} phút trước"
+    if seconds < 86400:
+        return f"{seconds // 3600} tiếng trước"
+    return f"{seconds // 86400} ngày trước"
+
+
+def person_context(user_id, include_tail=False):
+    """Khối trí nhớ + xưng hô riêng về NGƯỜI ĐANG NHẮN, nhét vào system prompt."""
+    record = get_person(user_id, create=False)
+    if record is None:
+        return ""
+    lines = [f"[TRÍ NHỚ CỦA ZUN VỀ NGƯỜI ĐANG NHẮN — tên: {record['name']}]"]
+    if record["count"] <= 2 and not record["facts"]:
+        lines.append("- người này mới nói chuyện với Zun, chưa quen mấy")
+    else:
+        lines.append(f"- đã nói chuyện với Zun khoảng {record['count']} lượt, là người quen")
+    gap = time.time() - record["seen"] if record["seen"] else 0
+    if gap > 6 * 3600 and record["count"] > 0:
+        lines.append(f"- lần cuối nói chuyện: {_ago_text(gap)}")
+    lines.extend(f"- {fact}" for fact in record["facts"])
+    if record["last"]:
+        lines.append(f"- lần trước nói về: {record['last']}")
+    if include_tail and record["tail"]:
+        lines.append("Mấy câu gần nhất giữa hai đứa (lần trước):")
+        lines.extend(
+            f"  {'Zun' if item['role'] == 'assistant' else record['name']}: {item['content']}"
+            for item in record["tail"]
+        )
+    lines.append(
+        "Dùng trí nhớ này TỰ NHIÊN như bạn bè quen lâu: không đọc lại như hồ sơ, không khoe là mình nhớ, "
+        "chỉ nhắc khi liên quan tới câu đang nói. Họ hỏi 'm nhớ t không / nhớ gì về t' thì kể 1-2 ý CÓ THẬT ở trên; "
+        "không có ý nào thì nói thật là chưa biết gì mấy. CẤM bịa ký ức không có ở trên."
+    )
+    return "\n".join(lines)
+
+
+def addressing_rule(user_id):
+    record = get_person(user_id, create=False)
+    if record is None or not (record["call"] or record["self"]):
+        return ""
+    zun_self = record["self"] or "t"
+    call = record["call"] or "m"
+    return (
+        f"XƯNG HÔ RIÊNG VỚI {record['name']} (ưu tiên hơn mặc định t-m và hơn các ví dụ mẫu): "
+        f"Zun tự xưng \"{zun_self}\", gọi người này là \"{call}\". Giữ đúng cặp này trong cả câu, "
+        "không lẫn sang t-m. Giọng vẫn là Zun: lầy, ngắn, không sến."
+    )
+
+
+def about_people_context(user_ids, skip_id=None):
+    """Zun cũng biết về người được nhắc/được reply trong tin này (tối đa 2 người)."""
+    blocks = []
+    for user_id in user_ids:
+        if user_id == skip_id or len(blocks) >= 2:
+            continue
+        record = get_person(user_id, create=False)
+        if record is None or not record["facts"]:
+            continue
+        facts = "; ".join(record["facts"][:5])
+        blocks.append(f"[Zun biết về {record['name']} (người được nhắc tới)]: {facts}")
+    return "\n".join(blocks)
+
+
+def note_person_exchange(user, prompt, answer, key):
+    """Sau mỗi lượt chat AI: cập nhật mốc thời gian, giữ đuôi hội thoại, tới hạn thì ghi nhớ dài hạn."""
+    global _people_dirty
+    if user is None or getattr(user, "bot", False):
+        return
+    record = get_person(user.id, getattr(user, "display_name", None))
+    record["seen"] = int(time.time())
+    record["count"] += 1
+    if "```" not in (answer or ""):
+        record["tail"].append({"role": "user", "content": _clean_short(prompt, 240)})
+        record["tail"].append({"role": "assistant", "content": _clean_short(answer, 240)})
+        record["tail"] = record["tail"][-PEOPLE_TAIL_MSGS:]
+    _people_dirty = True
+    uid = str(user.id)
+    _people_pending[uid] += 1
+    due = _people_pending[uid] >= MEMORY_UPDATE_EVERY
+    if (due or MEMORY_TRIGGER_RE.search(prompt or "")) and uid not in _people_updating:
+        _people_updating.add(uid)
+        take = max(2, _people_pending[uid]) * 2
+        _people_pending[uid] = 0
+        transcript = list(memory.get(key) or ())[-min(take, 24):]
+        asyncio.create_task(_update_person_memory(uid, transcript))
+
+
+async def _update_person_memory(uid, transcript):
+    """Gọi AI gộp đoạn chat mới vào ghi nhớ. Chạy nền, lỗi thì bỏ qua, không ảnh hưởng chat."""
+    global _people_dirty
+    try:
+        record = people_memory.get(uid)
+        if record is None or not transcript:
+            return
+        chat_lines = "\n".join(
+            f"{'Zun' if item['role'] == 'assistant' else record['name']}: "
+            f"{item['content'] if isinstance(item['content'], str) else '[ảnh/tệp]'}"[:400]
+            for item in transcript
+        )
+        old = json.dumps(
+            {"facts": record["facts"], "last": record["last"], "call": record["call"], "self": record["self"]},
+            ensure_ascii=False,
+        )
+        messages = [
+            {"role": "system", "content": MEMORY_SYSTEM_PROMPT},
+            {"role": "user", "content": (
+                f"Người này tên hiển thị: {record['name']}\n\n[Ghi nhớ cũ]\n{old}\n\n[Đoạn chat mới]\n{chat_lines}"
+            )},
+        ]
+        raw = await _claude(messages, max_tokens=900, temperature=0.2)
+        data = _extract_json_object(raw)
+        if not isinstance(data, dict):
+            return
+        record = people_memory.get(uid)
+        if record is None:
+            return  # vừa bị /reset xoá trong lúc chờ AI
+        if isinstance(data.get("facts"), list):
+            facts = []
+            for fact in data["facts"]:
+                fact = _clean_short(fact, PEOPLE_FACT_CHARS)
+                if fact and fact not in facts and not SECRET_LIKE_RE.search(fact):
+                    facts.append(fact)
+            record["facts"] = facts[:PEOPLE_MAX_FACTS]
+        if isinstance(data.get("last"), str):
+            record["last"] = _clean_short(data["last"], 200)
+        if not record["locked"]:
+            for field in ("call", "self"):
+                value = data.get(field)
+                if isinstance(value, str) and len(value.split()) <= 3:
+                    record[field] = _clean_short(value, 20).lower()
+        _people_dirty = True
+        log.info("Ghi nhớ về %s: %s ý, xưng hô %s/%s", record["name"], len(record["facts"]),
+                 record["self"] or "t", record["call"] or "m")
+    except AllKeysExhaustedError:
+        pass
+    except Exception as exc:
+        log.warning("Ghi nhớ lỗi (%s)", type(exc).__name__)
+    finally:
+        _people_updating.discard(uid)
+
+
+# Không bao giờ để thứ trông như token/key/số điện thoại lọt vào trí nhớ.
+SECRET_LIKE_RE = re.compile(r"[A-Za-z0-9_\-]{24,}|\b\d{9,}\b")
+
+
+# ==================== LƯỜI NHƯ NGƯỜI THẬT ====================
+# Người thật không rep mọi tin: "kkk" thì thả emoji, bị réo dồn thì rep thưa dần, câu nào cũng ngắn.
+# LAZY_LEVEL: 0 = tắt (rep hết), 1 = lười vừa (mặc định), 2 = lười nặng. Chủ bot đổi bằng /luoi.
+LAZY_LEVEL = max(0, min(2, int(os.getenv("LAZY_LEVEL", "1") or 1)))
+LAZY_WINDOW_SECONDS = 120
+bot_reply_times = defaultdict(lambda: deque(maxlen=40))    # channel_id -> mốc Zun đã rep
+user_reply_times = defaultdict(lambda: deque(maxlen=12))   # (channel_id, user_id) -> mốc Zun rep người đó
+last_lazy_line = {}                                        # channel_id -> mốc câu than lười gần nhất
+LOW_EFFORT_RE = re.compile(
+    r"k{2,}|(?:ha){2,}h?|(?:hi){2,}|(?:he){2,}|(?:hu){2,}|lol|lmao|vl+|vcl+|vai+|ghe+|ao+|"
+    r"u+|uk+|uh+|um+|o+k+e*|oki+e*|okela|a+|o+|oh+|ua+|uay+|hm+|ha|he|hi|ak|ne|the a|v a|vay a|z a"
+)
+LAUGH_RE = re.compile(r"k{2,}|(?:ha){2,}|(?:hi){2,}|(?:he){2,}|lol|lmao|=\)+|:\)+|🤣|😂|😆|😹")
+LAZY_REACTIONS = ["👀", "🗿", "😐", "🫠", "😴", "👍", "💀"]
+LAUGH_REACTIONS = ["🤣", "😂", "💀", "🗿"]
+LAZY_LINES = [
+    "mệt r", "rep hoài mỏi tay", "tí rep", "lười gõ quá", "ờ", "kệ", "thôi t nằm tí",
+    "nói ít thôi t lười đọc", "để yên t nằm", "hỏi nhiều thế", "từ từ", "đang lười",
+]
+
+
+def lazy_level(gid):
+    return guild_lazy.get(str(gid), LAZY_LEVEL)
+
+
+def mark_bot_replied(channel_id, user_id=None):
+    now = time.time()
+    bot_reply_times[channel_id].append(now)
+    if user_id is not None:
+        user_reply_times[(channel_id, user_id)].append(now)
+
+
+def recent_reply_count(channel_id, window=LAZY_WINDOW_SECONDS):
+    now = time.time()
+    return sum(1 for ts in bot_reply_times.get(channel_id, ()) if now - ts < window)
+
+
+def is_low_effort(prompt):
+    """Tin kiểu 'kkk', 'vãi', 'ok', '=)))', emoji trơ trọi: người thật không ngồi rep mấy câu này."""
+    raw = (prompt or "").strip()
+    if not raw:
+        return False
+    plain = normalize_chat_text(raw)
+    if not plain:
+        return True  # chỉ có emoji / ký hiệu
+    if len(plain.split()) > 2 or "@" in plain:
+        return False
+    return bool(LOW_EFFORT_RE.fullmatch(plain))
+
+
+def lazy_decision(message, prompt, gid, serious):
+    """Trả None = rep bình thường; 'react' / 'laugh' = thả emoji; 'line' = than 1 câu; 'ignore' = lơ.
+
+    serious=True (hỏi kiến thức, code, có ảnh/tệp, lệnh...) thì không bao giờ lười.
+    Boss và người yêu không bị lười.
+    """
+    level = lazy_level(gid)
+    if level <= 0 or serious or message.author.id in VIP_IDS:
+        return None
+    channel_id = message.channel.id
+    now = time.time()
+    if is_low_effort(prompt):
+        if LAUGH_RE.search((prompt or "").lower()):
+            return "laugh" if random.random() < 0.6 else "ignore"
+        return "react" if random.random() < 0.5 else "ignore"
+    count = recent_reply_count(channel_id)
+    burst = sum(1 for ts in user_reply_times.get((channel_id, message.author.id), ()) if now - ts < 45)
+    chance = 0.0
+    if count >= 4:
+        chance = 0.3
+    if count >= 7:
+        chance = 0.6
+    if burst >= 3:
+        chance = max(chance, 0.5)
+    if level >= 2:
+        chance = min(0.85, chance + 0.25) if count >= 2 else 0.12
+    if "?" in (prompt or ""):
+        chance *= 0.5  # câu hỏi thì nể hơn chút
+    if random.random() >= chance:
+        return None
+    if now - last_lazy_line.get(channel_id, 0) > 180 and random.random() < 0.45:
+        last_lazy_line[channel_id] = now
+        return "line"
+    return "react" if random.random() < 0.7 else "ignore"
+
+
+async def do_lazy(message, decision):
+    """Thực hiện kiểu lười đã chọn. Thả emoji lỗi (thiếu quyền) thì thôi, coi như lơ."""
+    if decision == "line":
+        await send_reply(message, choose_short_reply(message.channel.id, LAZY_LINES), ping=False)
+        return
+    if decision in ("react", "laugh"):
+        pool = LAUGH_REACTIONS if decision == "laugh" else LAZY_REACTIONS
+        try:
+            await message.add_reaction(random.choice(pool))
+        except discord.HTTPException:
+            pass
+    log.info("Lười (%s) với %s ở #%s", decision, message.author, message.channel)
+
+
+def lazy_chat_rule(channel_id, gid):
+    """Câu dặn thêm cho model theo độ mệt hiện tại của Zun trong kênh."""
+    if lazy_level(gid) <= 0:
+        return ""
+    count = recent_reply_count(channel_id)
+    if count >= 5:
+        return " Nãy giờ Zun rep nhiều nên đang MỆT và lười: câu này tối đa 5 từ, cụt lủn, không hỏi lại."
+    if count >= 3:
+        return " Zun đang hơi lười: câu này tối đa 8 từ, không hỏi lại."
+    return ""
+
+
 # ==================== PROFILE + NỐI TỪ ====================
 def normalize_word_game_text(text):
     """Normalize riêng cho nối từ: bỏ dấu, đổi đ -> d và bỏ punctuation."""
@@ -766,7 +1214,12 @@ def _build_backup_files():
             io.BytesIO(json.dumps(_word_stats_payload(), ensure_ascii=False).encode("utf-8")),
             filename=WORD_STATS_BACKUP_FILENAME,
         ),
-    ]
+    ] + ([
+        discord.File(
+            io.BytesIO(json.dumps(_people_payload(), ensure_ascii=False).encode("utf-8")),
+            filename=PEOPLE_BACKUP_FILENAME,
+        ),
+    ] if _people_loaded_ok else [])
 
 
 async def _find_backup_message(dm):
@@ -797,7 +1250,11 @@ async def send_game_backup():
             _backup_message = await _find_backup_message(dm)
         if _backup_message is not None:
             try:
-                await _backup_message.edit(content=content, attachments=_build_backup_files())
+                # Trí nhớ CHƯA khôi phục được thì giữ nguyên file trí nhớ cũ trong backup, không đè.
+                keep = [] if _people_loaded_ok else [
+                    a for a in _backup_message.attachments if a.filename == PEOPLE_BACKUP_FILENAME
+                ]
+                await _backup_message.edit(content=content, attachments=_build_backup_files() + keep)
                 _game_backup_dirty = False
                 return
             except discord.NotFound:
@@ -817,7 +1274,8 @@ async def game_backup_loop():
 
 async def restore_game_backup_from_dm():
     """Sau redeploy file local trống thì kéo backup từ tin DM về, tự động hết."""
-    global game_profiles, unknown_word_phrases, _backup_message
+    global game_profiles, unknown_word_phrases, _backup_message, _people_loaded_ok
+    need_people = not _people_loaded_ok
     need_profiles = not game_profiles
     need_unknown = not unknown_word_phrases
     local_sessions = _load_local_session_data()
@@ -827,7 +1285,7 @@ async def restore_game_backup_from_dm():
     need_stats = not os.path.exists(WORD_STATS_FILE)
     if (
         not need_profiles and not need_unknown and not need_sessions
-        and not need_learned and not need_feedback and not need_stats
+        and not need_learned and not need_feedback and not need_stats and not need_people
     ):
         return
     try:
@@ -835,8 +1293,23 @@ async def restore_game_backup_from_dm():
         dm = owner.dm_channel or await owner.create_dm()
         message = await _find_backup_message(dm)
         if message is None:
+            _people_loaded_ok = True  # chưa từng có backup -> không có gì để mất
             return
         _backup_message = message
+        if need_people:
+            people_att = next((a for a in message.attachments if a.filename == PEOPLE_BACKUP_FILENAME), None)
+            if people_att is None:
+                _people_loaded_ok = True  # backup đời cũ chưa có file trí nhớ
+            else:
+                try:
+                    restored = _apply_people_payload(
+                        json.loads((await people_att.read()).decode("utf-8")), merge=True
+                    )
+                    _people_loaded_ok = True
+                    save_people_memory()
+                    log.info("Đã khôi phục trí nhớ về %s người từ backup DM", restored)
+                except (ValueError, json.JSONDecodeError, discord.HTTPException) as exc:
+                    log.warning("Backup trí nhớ trong DM lỗi, giữ nguyên bản cũ: %s", exc)
         for attachment in message.attachments:
             if need_profiles and attachment.filename == GAME_BACKUP_FILENAME:
                 try:
@@ -1043,6 +1516,8 @@ async def graceful_shutdown():
     log.info("Nhận tín hiệu tắt: bảo trì, hoàn tiền %s ván nối từ", len(word_game_sessions))
     refunds = refund_interrupted_word_games()
     try:
+        if _people_dirty:
+            save_people_memory()
         await send_game_backup()
         mentions = discord.AllowedMentions(everyone=False, roles=False, users=True)
         for item in refunds:
@@ -3104,6 +3579,8 @@ def on_quick_cooldown(channel_id, user_id):
 
 def remember_channel_message(channel_id, author_name, content):
     content = re.sub(r"\s+", " ", (content or "")).strip()
+    if author_name != "Zun":
+        author_name = plain_name(author_name)
     if content:
         items = recent_channel_messages[channel_id]
         if items and author_name == "Zun" and items[-1] == {"author": "Zun", "content": content[:300]}:
@@ -3125,6 +3602,7 @@ async def send_reply(message, content, remember=True, ping=True):
     )
     if remember:
         remember_channel_message(message.channel.id, "Zun", content)
+        mark_bot_replied(message.channel.id, message.author.id)
     return sent
 
 
@@ -3497,7 +3975,7 @@ def clean_answer(text):
     return _strip_speaker_label(text).strip()
 
 
-def style_clean_answer(text, channel_id=None, technical=False):
+def style_clean_answer(text, channel_id=None, technical=False, casual=False):
     """Dọn giọng chat nhưng giữ nguyên code block."""
     text = clean_answer(text)
     if not text:
@@ -3530,9 +4008,11 @@ def style_clean_answer(text, channel_id=None, technical=False):
     if "```" not in text and not technical:
         # Persona đã ép ngắn; đây là lưới an toàn cho lúc model trượt sang văn mẫu.
         sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n+", text) if s.strip()]
-        text = " ".join(sentences[:3])
-        if len(text) > 400:
-            text = text[:397].rsplit(" ", 1)[0].rstrip(" ,.!?") + "..."
+        # casual = chuyện phiếm khi đang bật lười: tối đa 2 câu / 200 ký tự, người thật không gõ dài.
+        max_sentences, max_chars = (2, 200) if casual else (3, 400)
+        text = " ".join(sentences[:max_sentences])
+        if len(text) > max_chars:
+            text = text[:max_chars - 3].rsplit(" ", 1)[0].rstrip(" ,.!?") + ("" if casual else "...")
 
     if "\n" not in text and len(text) <= 100:
         text = text.rstrip(".")
@@ -3570,6 +4050,7 @@ def claude_discord_error(error):
 # ---- Xoay Gemini key: key dính 429/quota bị nghỉ GEMINI_KEY_COOLDOWN giây ----
 _gemini_key_cooldown = {}   # key -> timestamp hết cooldown
 _gemini_key_index = 0       # con trỏ round-robin
+_gemini_key_model = {}      # (key, model yêu cầu) -> model key đó thật sự dùng được
 
 
 def available_gemini_keys():
@@ -3724,30 +4205,45 @@ async def _claude(messages, max_tokens=CHAT_MAX_TOKENS, temperature=0.85, thinki
     last_error = None
     async with aiohttp.ClientSession(timeout=timeout) as session:
         for key in keys:
-            url = f"{GEMINI_API_BASE}/{use_model}:generateContent?key={key}"
-            try:
-                async with session.post(url, json=body) as resp:
-                    if resp.status in (429, 403) or resp.status == 400:
-                        # 429 quota, 403 key hỏng/hết hạn, 400 key sai -> bỏ key này.
-                        detail = (await resp.text())[:200]
-                        last_error = f"{resp.status} {detail}"
-                        _mark_key_exhausted(key)
-                        continue
-                    resp.raise_for_status()
-                    data = await resp.json()
-            except aiohttp.ClientResponseError as exc:
-                last_error = str(exc)
-                if exc.status in (429, 403, 400, 500, 503):
-                    _mark_key_exhausted(key)
-                    continue
-                raise
+            # Mỗi key nhớ model nó dùng được: key mới bị 404 với model cũ thì thử model dự phòng.
+            first = _gemini_key_model.get((key, use_model), use_model)
+            models = [first] + [m for m in [use_model] + GEMINI_FALLBACK_MODELS if m != first]
+            data = None
+            for try_model in models:
+                url = f"{GEMINI_API_BASE}/{try_model}:generateContent"
+                try:
+                    async with session.post(url, json=body, headers={"x-goog-api-key": key}) as resp:
+                        if resp.status == 404:
+                            # Model này key không dùng được -> thử model kế với CÙNG key.
+                            last_error = f"404 {try_model} {(await resp.text())[:160]}"
+                            continue
+                        if resp.status != 200:
+                            # 429 quota, 403 key hỏng, 400 key sai, 5xx Google lỗi... -> bỏ key này, sang key kế.
+                            last_error = f"{resp.status} {(await resp.text())[:200]}"
+                            _mark_key_exhausted(key)
+                            break
+                        data = await resp.json()
+                except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+                    # Rớt mạng / timeout với key này: KHÔNG được kẹt, sang key kế.
+                    last_error = f"{type(exc).__name__}: {exc}"
+                    break
+                if try_model != use_model and _gemini_key_model.get((key, use_model)) != try_model:
+                    log.info("Gemini key ...%s không dùng được %s, chuyển sang %s", key[-4:], use_model, try_model)
+                _gemini_key_model[(key, use_model)] = try_model
+                break
+            else:
+                # Model nào key này cũng 404 -> nghỉ key này lâu, khỏi thử lại mỗi tin.
+                _gemini_key_cooldown[key] = time.time() + 3600
+                log.warning("Gemini key ...%s không có model nào dùng được: %s", key[-4:], last_error)
+            if data is None:
+                continue
             # Thành công: nhớ vị trí kế cho lần sau, trả kết quả.
             _gemini_key_index = (GEMINI_KEYS.index(key) + 1) % max(1, len(GEMINI_KEYS))
             candidates = data.get("candidates") or []
             if not candidates:
                 return ""  # bị safety chặn hoặc rỗng
             parts = (candidates[0].get("content") or {}).get("parts") or []
-            text = "".join(p.get("text", "") for p in parts)
+            text = "".join(p.get("text", "") for p in parts if not p.get("thought"))
             return clean_answer(text)
     # Chạy hết vòng mà key nào cũng lỗi/hết.
     log.warning("Tất cả Gemini key đều lỗi/hết: %s", last_error)
@@ -3758,12 +4254,15 @@ async def _claude(messages, max_tokens=CHAT_MAX_TOKENS, temperature=0.85, thinki
 _CJK_RE = re.compile(r"[⺀-鿿぀-ヿ가-힯豈-﫿]")
 
 
-async def ai_chat(gid, key, prompt, extra_context="", user_name="", image_blocks=None, force_thinking=False):
+async def ai_chat(gid, key, prompt, extra_context="", user_name="", image_blocks=None, force_thinking=False, about_ids=()):
     """Chat có memory theo (channel, user)."""
     channel_id = key[0]
     is_girlfriend = key[1] == GIRLFRIEND_ID
     is_owner_chat = key[1] == OWNER_ID  # chỉ boss mới ăn BOSS MODE
     is_vip_chat = key[1] in VIP_IDS    # boss + 2 người yêu -> chạy GLM z.ai riêng
+    user_name = plain_name(user_name) if user_name else ""
+    if user_name:
+        get_person(key[1], user_name)  # có bản ghi trí nhớ ngay từ lượt đầu
 
     # Toán đơn giản: tự tính cho chắc đúng, model nhỏ hay tính sai/né.
     if not image_blocks:
@@ -3840,6 +4339,22 @@ async def ai_chat(gid, key, prompt, extra_context="", user_name="", image_blocks
                 + "\nDòng có ✅ là ĐÃ XẢY RA THẬT trên server (mute/đổi tên/role... đã ăn). "
                   "TUYỆT ĐỐI không chối, không nói 'chém thôi/chưa làm được'.]"
             )
+    serious = code_mode or help_mode or factual or bool(image_blocks) or bool(
+        extra_context and "[Nội dung file" in extra_context
+    )
+    if not serious and not is_vip_chat:
+        chat_rule += lazy_chat_rule(channel_id, gid)
+    # Trí nhớ + xưng hô riêng về người đang nhắn; đuôi hội thoại cũ chỉ đưa khi memory phiên này còn trống.
+    person_block = person_context(key[1], include_tail=not memory[key])
+    if person_block:
+        chat_rule += "\n\n" + person_block
+    if not is_girlfriend:  # Nấm có luật xưng hô theo ngữ cảnh riêng ở NẤM MODE
+        address = addressing_rule(key[1])
+        if address:
+            chat_rule += "\n" + address
+    about_block = about_people_context(about_ids, skip_id=key[1])
+    if about_block:
+        chat_rule += "\n" + about_block
     if is_girlfriend:
         chat_rule += "\n\n" + GF_MODE_PROMPT
         situation = nam_situation_context(prompt)
@@ -3934,6 +4449,7 @@ async def ai_chat(gid, key, prompt, extra_context="", user_name="", image_blocks
         answer,
         channel_id=channel_id,
         technical=code_mode or is_technical_prompt(prompt) or bool(extra_context and "[Nội dung file" in extra_context),
+        casual=not serious and not is_vip_chat and lazy_level(gid) > 0,
     )
     if is_girlfriend and "```" not in answer:
         answer = randomize_sao(answer)
@@ -4404,6 +4920,7 @@ async def on_ready():
         await restore_game_backup_from_dm()
         await announce_maintenance_refunds()
         asyncio.create_task(game_backup_loop())
+        asyncio.create_task(people_save_loop())
 
 
 GHITU_EXPIRE_SECONDS = 15 * 60
@@ -4799,6 +5316,18 @@ async def on_message(message):
         await send_reply(message, reply)
         return
 
+    # LƯỜI: chuyện phiếm thì không phải tin nào cũng rep (thả emoji / than 1 câu / lơ).
+    # Hỏi thật, code, có ảnh/tệp, đang reply tin có tệp thì luôn trả lời đàng hoàng.
+    serious_message = bool(
+        image_blocks or message.attachments or is_code_request(prompt)
+        or is_help_or_command_question(prompt) or is_factual_question(prompt)
+        or len(prompt) > 220
+    )
+    decision = lazy_decision(message, prompt, gid, serious_message)
+    if decision:
+        await do_lazy(message, decision)
+        return
+
     # Câu chửi ngắn: để model tự đốp cho tự nhiên, không lặp; lỗi mới rơi về câu cứng.
     if is_short_insult(prompt):
         if not ai_available_for(message.author):
@@ -4813,6 +5342,7 @@ async def on_message(message):
             async with message.channel.typing():
                 answer = await ai_chat(gid, key, prompt, user_name=message.author.display_name)
             await send_reply(message, answer)
+            note_person_exchange(message.author, prompt, answer, key)
         except Exception as exc:
             log.warning("AI đốp chửi ngắn lỗi (%s), dùng câu cứng", type(exc).__name__)
             await handle_short_insult(message, prompt)
@@ -4853,6 +5383,11 @@ async def on_message(message):
                   "Có thể gợi ý tối đa 3 lệnh để owner tự xem xét và tự gửi."
             ).strip()
 
+    # Người được nhắc / được reply trong tin này: Zun lôi trí nhớ về họ ra dùng.
+    about_ids = [u.id for u in message.mentions if bot.user and u.id != bot.user.id and not u.bot]
+    if ref and bot.user and ref.author.id != bot.user.id and not ref.author.bot:
+        about_ids.append(ref.author.id)
+
     log.info(f"AI call: {message.author} in #{message.channel}: {prompt[:60]!r}")
     async with message.channel.typing():
         # TRỢ LÝ ADMIN chạy SONG SONG với chat cho nhanh: có hành động thì làm hành động
@@ -4870,6 +5405,7 @@ async def on_message(message):
             user_name=message.author.display_name,
             image_blocks=image_blocks,
             force_thinking=gid in thinking_guilds,
+            about_ids=about_ids,
         ))
         actions, to_bot = [], True
         if admin_task is not None:
@@ -4887,6 +5423,7 @@ async def on_message(message):
         try:
             answer = await chat_task
             await send_reply_chunks(message, answer)
+            note_person_exchange(message.author, prompt, answer, key)
         except Exception as e:
             log.error("Claude request failed in chat (%s)", type(e).__name__)
             await send_reply(message, claude_discord_error(e))
@@ -5429,6 +5966,7 @@ async def slash_ask(interaction: discord.Interaction, prompt: str):
     log.info(f"/ask by {interaction.user}: {prompt[:60]!r}")
     try:
         answer = await ai_chat(gid, key, prompt[:MAX_PROMPT_CHARS], user_name=interaction.user.display_name)
+        note_person_exchange(interaction.user, prompt[:MAX_PROMPT_CHARS], answer, key)
         for part in split_chunks(answer):
             await interaction.followup.send(part)
     except Exception as e:
@@ -5476,14 +6014,100 @@ async def slash_mood(interaction: discord.Interaction, mode: app_commands.Choice
     await interaction.response.send_message(f"ok, mood h là **{mode.name}**")
 
 
-@bot.tree.command(name="reset", description="Xoá trí nhớ của Zun với m ở kênh này")
-async def slash_reset(interaction: discord.Interaction):
+@bot.tree.command(name="reset", description="Xoá trí nhớ của Zun về m")
+@app_commands.describe(phamvi="Xoá hội thoại ở kênh này, hay xoá sạch mọi thứ Zun nhớ về m")
+@app_commands.choices(phamvi=[
+    app_commands.Choice(name="hội thoại ở kênh này", value="kenh"),
+    app_commands.Choice(name="tất cả: Zun quên hẳn m (cả xưng hô)", value="tatca"),
+])
+async def slash_reset(interaction: discord.Interaction, phamvi: app_commands.Choice[str] = None):
+    global _people_dirty
+    key = (interaction.channel_id, interaction.user.id)
+    memory.pop(key, None)
+    if phamvi is not None and phamvi.value == "tatca":
+        for mem_key in [k for k in memory if k[1] == interaction.user.id]:
+            memory.pop(mem_key, None)
+        people_memory.pop(str(interaction.user.id), None)
+        _people_pending.pop(str(interaction.user.id), None)
+        _people_dirty = True
+        await interaction.response.send_message("xoá sạch r, m là ai t đếch nhớ", ephemeral=True)
+        return
+    await interaction.response.send_message("quên hết chuyện ở kênh này r", ephemeral=True)
+
+
+@bot.tree.command(name="trinho", description="Xem Zun đang nhớ gì về m")
+@app_commands.describe(nguoi="Xem trí nhớ về người khác (chỉ chủ bot)")
+async def slash_trinho(interaction: discord.Interaction, nguoi: discord.User = None):
+    target = interaction.user
+    if nguoi is not None and nguoi.id != interaction.user.id:
+        if not is_owner(interaction.user):
+            await interaction.response.send_message("chỉ chủ bot xem được trí nhớ về người khác", ephemeral=True)
+            return
+        target = nguoi
+    record = get_person(target.id, create=False)
+    if record is None:
+        await interaction.response.send_message("t chưa nhớ gì về người này", ephemeral=True)
+        return
+    lines = [
+        f"**{record['name']}** • {record['count']} lượt nói chuyện",
+        f"xưng hô: Zun xưng `{record['self'] or 't'}`, gọi `{record['call'] or 'm'}`"
+        + (" (đặt tay)" if record["locked"] else ""),
+    ]
+    lines.extend(f"• {fact}" for fact in record["facts"])
+    if not record["facts"]:
+        lines.append("• chưa có gì đáng nhớ")
+    if record["last"]:
+        lines.append(f"lần trước nói về: {record['last']}")
+    lines.append("xoá hết thì dùng `/reset` chọn *tất cả*")
+    await interaction.response.send_message("\n".join(lines)[:1900], ephemeral=True)
+
+
+@bot.tree.command(name="xungho", description="Đặt cách Zun xưng hô với m (để trống cả hai = về mặc định t-m)")
+@app_commands.describe(
+    goi="Zun gọi m là gì (vd: chị, ông, bà, bé, sếp)",
+    xung="Zun tự xưng là gì với m (vd: em, tui, anh)",
+    nguoi="Đặt cho người khác (chỉ chủ bot)",
+)
+async def slash_xungho(interaction: discord.Interaction, goi: str = "", xung: str = "", nguoi: discord.User = None):
+    global _people_dirty
+    target = interaction.user
+    if nguoi is not None and nguoi.id != interaction.user.id:
+        if not is_owner(interaction.user):
+            await interaction.response.send_message("chỉ chủ bot đặt xưng hô cho người khác được", ephemeral=True)
+            return
+        target = nguoi
+    goi = _clean_short(goi, 20).lower()
+    xung = _clean_short(xung, 20).lower()
+    if len(goi.split()) > 3 or len(xung.split()) > 3 or re.search(r"[@#`<>\n]", goi + xung):
+        await interaction.response.send_message("xưng hô ngắn thôi, tối đa 3 từ, không ký tự lạ", ephemeral=True)
+        return
+    record = get_person(target.id, target.display_name)
+    record["call"], record["self"] = goi, xung
+    record["locked"] = bool(goi or xung)  # đặt tay thì AI không tự đổi nữa
+    _people_dirty = True
+    if not (goi or xung):
+        await interaction.response.send_message(f"ok về mặc định t-m với {record['name']}", ephemeral=True)
+        return
+    await interaction.response.send_message(
+        f"ok, với {record['name']} thì Zun xưng `{xung or 't'}`, gọi `{goi or 'm'}`", ephemeral=True
+    )
+
+
+@bot.tree.command(name="luoi", description="Chỉnh độ lười của Zun trong server này (chỉ chủ bot/admin)")
+@app_commands.describe(muc="0 = rep hết, 1 = lười vừa, 2 = lười nặng")
+@app_commands.choices(muc=[
+    app_commands.Choice(name="0 - chăm, tin nào cũng rep", value=0),
+    app_commands.Choice(name="1 - lười vừa (mặc định)", value=1),
+    app_commands.Choice(name="2 - lười nặng", value=2),
+])
+async def slash_luoi(interaction: discord.Interaction, muc: app_commands.Choice[int]):
+    global _people_dirty
     if not is_owner_or_admin(interaction.user):
         await deny_interaction(interaction)
         return
-    key = (interaction.channel_id, interaction.user.id)
-    memory.pop(key, None)
-    await interaction.response.send_message("xoá não xong, m là ai t đếch nhớ")
+    guild_lazy[str(get_gid(interaction))] = muc.value
+    _people_dirty = True
+    await interaction.response.send_message(f"ok, độ lười h là **{muc.name}**")
 
 
 @bot.tree.command(name="trade", description="Chuyển tiền game cho người khác")
@@ -5768,7 +6392,10 @@ def build_help_text():
         "`/ask` hỏi AI\n"
         "`/roast @user` khịa nhẹ\n"
         "`/mood` đổi mood admin\n"
-        "`/reset` xoá memory admin\n"
+        "`/trinho` xem Zun nhớ gì về m\n"
+        "`/xungho` đặt cách Zun xưng hô với m\n"
+        "`/reset` cho Zun quên chuyện ở kênh này hoặc quên hẳn m\n"
+        "`/luoi` chỉnh độ lười của Zun, admin\n"
         "`/status` trạng thái admin\n"
         "`/helpzun` xem hướng dẫn\n"
         "`/commands` xem hướng dẫn\n\n"
@@ -5803,7 +6430,8 @@ async def slash_status(interaction: discord.Interaction):
     ping = round(bot.latency * 1000)
     await interaction.response.send_message(
         f"ping: `{ping}ms` • model: `{MODEL}` • uptime: `{h}h {m}m {s}s`\n"
-        f"backend: `claude` • cooldown: `{COOLDOWN_SECONDS}s`"
+        f"backend: `gemini` {len(available_gemini_keys())}/{len(GEMINI_KEYS)} key • cooldown: `{COOLDOWN_SECONDS}s`\n"
+        f"trí nhớ: `{len(people_memory)}` người • độ lười: `{lazy_level(get_gid(interaction))}`"
     )
 
 
@@ -5856,6 +6484,7 @@ if not GEMINI_KEYS:
 log.info("AI: Gemini model %s, %s key trong xoay vòng", GEMINI_MODEL, len(GEMINI_KEYS))
 load_game_data()
 load_unknown_word_phrases()
+load_people_memory()
 # Từ điển lớn + từ đã học nạp lazy ở ván đầu (sau khi on_ready khôi phục learned từ DM).
 start_keepalive_server()
 bot.run(DISCORD_TOKEN)
