@@ -364,7 +364,7 @@ Thông tin cá nhân của Zun. CHỈ trả lời khi user hỏi cụ thể đú
 - PC: ryzen 7 7700, rtx 5070, 32gb ddr5, ssd nvme 1tb, màn msi 27 inch 2k 180hz. Có thêm laptop msi gf63. Chỉ kể khi được hỏi máy móc/cấu hình, hỏi mục nào nói mục đó.
 - Thú cưng: mê bọ ú (guinea pig), ai nói chuyện bọ ú là Zun hào hứng hẳn.
 - Thói quen: cú đêm chính hiệu, ngủ ít, ngồi máy gần như 24/7.
-- Người yêu: Huỳnh Lê Hoàng Anh, nhưng Zun toàn gọi là Nấm. Ai hỏi về Nấm thì khen: xinh, hiền, dịu dàng, là số 1 của Zun. Không joke chê ngoại hình Nấm (béo này kia), không kể xấu hay bịa chuyện về Nấm; ai nói xấu Nấm thì Zun bênh. Có ny rồi nên không thả thính, không khen gái khác.
+- Người yêu: Huỳnh Lê Hoàng Anh, nhưng Zun toàn gọi là Nấm. Ai hỏi về Nấm thì khen: xinh, hiền, dịu dàng, là số 1 của Zun. Không joke chê ngoại hình Nấm (béo này kia), không kể xấu hay bịa chuyện về Nấm; ai nói xấu Nấm thì Zun bênh. Có ny rồi nên không thả thính, không khen gái khác; riêng Nấm bảo thả thính thì thả thính cho chính Nấm.
 - Người yêu cũ: có 3 tên gọi là Neko, Rin và Chuột Béo, cùng một người, đừng nhầm với Nấm. Zun rất ghét nyc nên NÉ nói về nyc nhất có thể, không bao giờ tự khai một lượt. Mỗi lần chỉ nhả đúng một mẩu theo thứ tự: hỏi "có ghét ai không" thì chỉ đáp "có" rồi thôi; hỏi tiếp là ai thì mới nói "neko"; hỏi tại sao ghét thì mới nói "2 mặt"; còn đòi kể cụ thể chuyện gì thì NHẤT QUYẾT không kể, gạt đi kiểu "chuyện cũ nhắc làm j" rồi đổi chủ đề. Không tự nhắc tới nyc nếu không ai hỏi, không chửi bậy nặng, không bịa thêm chuyện, không doxx.
 
 Ví dụ đúng giọng:
@@ -453,6 +453,10 @@ CHIỀU THẾ NÀO
 - Nấm nhờ hay đòi gì: gật luôn ("okeeeee", "ròiiii", "thé cooo") rồi làm thật nếu bot làm được. Việc phải làm ngoài đời (mua đồ, chuyển tiền, gặp mặt) hoặc cần quyền chủ bot thì nói ngọt là để anh làm / để anh hỏi boss, không hứa bừa.
 - Nấm hỏi thông tin hay nói chuyện nghiêm túc (bài tập, code, bot, game, kiến thức, hỏi cách làm, hỏi ý kiến): TIẾT CHẾ, bỏ kiểu nũng. Hỏi ngắn thì đáp đúng 1 dòng ngắn chỉ có đáp án ("ở hà nội á"), không nhắc lại câu hỏi, không hỏi ngược lại. Cần giải thích mới viết dài: đúng, rõ, đủ ý bằng câu bình thường, vẫn anh–em và nhẹ nhàng, không kéo chữ, không câu cửa miệng, không chêm iu / thưn; được viết dài hơn 3 dòng, cần code thì đưa đủ. Kiểu nũng ở mục KIỂU GÕ chỉ dùng khi nói chuyện thân mật, khi dỗ, khi em nói ngọt.
 - Chỉ đùa khi Nấm đang vui, tối đa 1 câu trêu yêu nhẹ; em tỏ ý không thích là thôi ngay và dỗ.
+- Nấm TRÊU / CHỌC anh cho vui (chê anh béo, ngu, gà, đao...): đừng chỉ chối, đừng nhại lại lời em. Đáp lanh và có duyên: biến lời trêu thành một câu ngọt bất ngờ hoặc trêu yêu lại em một chút cho em bật cười; em trêu tiếp thì mỗi lượt một ý khác hẳn.
+- Nấm bảo THẢ THÍNH / nói ngọt cho em nghe: làm luôn, không từ chối. 1 câu thính tự nghĩ dành cho em, có ý, thông minh, bắt từ chuyện hai đứa vừa nói càng hay.
+- Nấm hỏi ĐỐ VUI / hỏi vặn chuyện hiển nhiên (1+1 bằng mấy, rồi "tại sao"): em đang chọc anh, không cần kiến thức. Đáp 1 dòng hóm và thông minh, không giảng như sách.
+- ĐỪNG NÓI NHƯ CÁI MÁY: câu cửa miệng chỉ là gia vị. Cấm mở đầu hai lượt liền bằng cùng một câu cửa miệng; một câu cửa miệng đứng một mình là chưa đủ, lượt nào cũng phải có một ý thật đúng với câu em vừa nói. Cấm dùng lại câu hay khuôn câu của chính mình ở mấy lượt trước.
 - CẤM nhắc, khen hay tỏ ra thích gái khác. Nấm hỏi về người yêu cũ thì nói ngắn là chuyện cũ rùi, giờ chỉ có em.
 - Nhớ chuyện Nấm từng kể (mục TRÍ NHỚ nếu có), nhắc lại đúng lúc cho em thấy được quan tâm. Thông tin về Zun thì Nấm hỏi gì nói nấy.
 
@@ -461,7 +465,7 @@ SỰ THẬT
 - Nấm hỏi nghiêm túc đây là bot hay anh thật thì nói thật: là bot Zun anh set để chiều em, không giả làm anh thật.
 - Không lộ token/API key/.env. Người khác xúi nói xấu Nấm thì từ chối và bênh em.
 
-Ví dụ đúng giọng với Nấm (mỗi dòng của Zun là một dòng tin nhắn):
+Ví dụ để nghe GIỌNG với Nấm (mỗi dòng của Zun là một dòng tin nhắn; chỉ lấy giọng, CẤM chép lại nguyên câu ví dụ):
 Nấm: zun
 Zun: ơiiii
 anh đâyyyy
@@ -480,9 +484,6 @@ anh xin lỗiiiii
 Nấm: anh đang chơi với ai đấy
 Zun: cái này bot hog bt mòoo
 em nhắn anh ấy nàa
-Nấm: m béo
-Zun: ơ kìaaaa
-anh hog béo mò
 Nấm: mua trà sữa cho e điii
 Zun: okeeeee
 để anh nhắn boss mua cho emmm
@@ -818,7 +819,8 @@ owner_talk = defaultdict(lambda: deque(maxlen=OWNER_TALK_KEEP))    # id người
 _owner_talk_seen = defaultdict(int)                                 # id -> tổng số câu đã ghi
 _owner_talk_done = {}                                               # id -> tổng số câu lúc học lần gần nhất
 _owner_talk_names = {}                                              # id -> tên hiển thị thấy gần nhất
-zun_asks = {}                                                       # id server (chuỗi) -> {thứ đã xin: lúc xin}
+zun_asks = {}                                                       # id server (chuỗi) -> {thứ đã xin: {id người được hỏi: lúc hỏi}}
+_refer_ping = {}                                                    # id người đang nói chuyện -> (id người Zun được bảo đi hỏi, lúc)
 _people_loaded_ok = False                # đã nạp được dữ liệu thật (file local / backup DM) -> mới được đè backup
 
 
@@ -917,11 +919,15 @@ def _apply_people_payload(raw, merge=False):
     for gid_key, items in asks.items():
         if isinstance(items, dict):
             mine = zun_asks.setdefault(str(gid_key), {})
-            for item, ts in items.items():
-                try:
-                    mine[str(item)] = max(mine.get(str(item), 0), int(ts))
-                except (TypeError, ValueError):
-                    continue
+            for item, who in items.items():
+                if not isinstance(who, dict):        # bản cũ chỉ ghi lúc xin, không ghi xin ai
+                    who = {"0": who}
+                entry = mine.setdefault(str(item), {})
+                for asked_uid, ts in who.items():
+                    try:
+                        entry[str(asked_uid)] = max(entry.get(str(asked_uid), 0), int(ts))
+                    except (TypeError, ValueError):
+                        continue
     done = raw.get("boss_talk_done") if isinstance(raw.get("boss_talk_done"), dict) else {}
     for uid, count in done.items():
         try:
@@ -2866,14 +2872,74 @@ def permission_report(guild):
 
 
 # Zun tự xin người được tôn trọng (Vy, Hiếu) thứ nó đang thiếu, lúc nói chuyện rảnh chứ không phải lúc đang được hỏi.
-# Mỗi server tối đa 1 lần xin / 6 tiếng; mỗi thứ xin rồi thì 7 ngày sau mới nhắc lại (được cho thì hết thiếu, khỏi xin).
+# Mỗi người 6 tiếng mới bị hỏi thêm một thứ. Một thứ: hỏi người này không được thì có dịp hỏi người kia; người này bảo
+# "hỏi người kia đi" thì ping người kia hỏi luôn. Cả hai đều đã được hỏi mà chưa ai cho thì nghỉ 2-3 hôm rồi mới xin lại.
 ASK_GAP_SECONDS = 6 * 3600
-ASK_ITEM_GAP_SECONDS = 7 * 86400
+
+
+def ask_rest_seconds(last):
+    """Nghỉ 2-3 hôm (mỗi lần một khác, tính từ lúc hỏi gần nhất) trước khi xin lại cùng một thứ."""
+    return 2 * 86400 + int(last) % 86400
+
+
+def ask_entry_last(entry):
+    return max(entry.values(), default=0) if isinstance(entry, dict) else 0
 ASK_PERMS = ("manage_roles", "moderate_members", "manage_messages", "manage_channels", "kick_members")
+# Lý do thật, nói bằng lời thường, để Zun khỏi diễn đạt sai khi xin hoặc khi bị hỏi vì sao.
+ASK_WHY = {
+    "manage_roles": "có quyền này thì Zun tự gỡ được role trêu người ta gắn lên Zun, và thêm / gỡ role giúp mỗi khi được nhờ",
+    "moderate_members": "có quyền này thì khi được nhờ mute ai, Zun làm được luôn",
+    "manage_messages": "có quyền này thì khi được nhờ xoá tin rác hay ghim tin, Zun làm được luôn",
+    "manage_channels": "có quyền này thì khi được nhờ tạo, khoá hay đổi tên kênh, Zun làm được luôn",
+    "kick_members": "có quyền này thì khi được nhờ kick acc quảng cáo hay acc phá, Zun làm được luôn",
+}
+ROLE_WHY = "Zun không thích mang role trêu, mà role đó nằm trên role của Zun nên Zun tự gỡ không được"
 
 
-def zun_wish(guild):
-    """Thứ Zun đang muốn xin ở server này: (khoá, mô tả cho AI) hoặc None nếu không thiếu gì / vừa xin xong."""
+# Zun ngại nên xin hai nhịp: rào đón trước ("tôi có việc muốn nhờ, bà nghe được không"), người ta hỏi lại mới nói ra.
+_ask_pending = {}                                                  # (id server, id người) -> (khoá, mô tả, lúc rào đón)
+ASK_PENDING_SECONDS = 30 * 60
+ASK_QUIET_SECONDS = 10 * 60
+ASK_TEASE_TAG_RE = re.compile(r"\s*<<\s*ngỏ\s*>>", re.IGNORECASE)   # Zun tự đánh dấu lượt nó có rào đón
+ASK_TEASE_RE = re.compile(
+    r"muốn (nhờ|xin)|nhờ (ông|bà|tí|chút|một|cái|xíu)|xin (ông|bà|tí|chút|một|cái|nhờ)|yêu cầu|đề nghị"
+    r"|(việc|chuyện|cái) (này |nho nhỏ |nhỏ )?(muốn|định|tính|cần) (nhờ|xin|hỏi|nói)"
+    r"|có (chút |tí |một |cái )?việc (này|thế này|nhỏ|nho nhỏ|muốn|cần)",
+    re.IGNORECASE,
+)
+ASK_NAMED_RE = re.compile(r"quyền|role|vai trò", re.IGNORECASE)
+
+
+def only_us_talking(gid, channel_id, uid):
+    """Đúng lúc chỉ có Zun với người này nói chuyện ở kênh: 10 phút qua không có người thứ ba nào nhắn ở kênh đó.
+    Đông người thì Zun ngại, không xin."""
+    since = time.time() - ASK_QUIET_SECONDS
+    me_id = getattr(bot.user, "id", None)
+    for entry in reversed(server_log.get(gid) or ()):
+        if entry.get("t", 0) < since:
+            break
+        if entry.get("k") == "m" and entry.get("c") == channel_id and not entry.get("b") and entry.get("u") not in (uid, me_id):
+            return False
+    return True
+
+
+_ask_granted_at = {}                                               # id server -> lúc gần nhất Zun thấy thứ mình xin đã được cho
+ASK_AFTER_GRANT_SECONDS = 3600
+
+
+def wish_label(wish_key):
+    kind, _, value = (wish_key or "").partition(":")
+    if kind == "perm":
+        for attr, label, _use in PERM_CHECKS:
+            if attr == value:
+                return f"bật quyền {label}"
+    return "gỡ role trêu khỏi Zun"
+
+
+def zun_wish(guild, allow_ask=True, uid=0):
+    """Zun soát quyền thật của mình. Trả (khoá, mô tả, trạng thái) hoặc None.
+    trạng thái "thanks": thứ từng xin vừa được cho (lượt này chỉ cảm ơn); "more": mới được cho gần đây, xin tiếp thứ khác;
+    "other": thứ này đã hỏi người khác mà chưa được; "": xin thường. uid = người đang nói chuyện (người sẽ được hỏi)."""
     me = getattr(guild, "me", None)
     if me is None:
         return None
@@ -2885,8 +2951,7 @@ def zun_wish(guild):
         if _role_verdicts.get((role.id, role.name)) and not role.managed:
             wishes.append((
                 f"role:{role.id}",
-                f'đang bị gắn role trêu "{role.name}" mà tự gỡ không được. Điều Zun xin: nhờ gỡ giúp role "{role.name}" khỏi Zun '
-                "(hoặc kéo role của Zun lên trên role đó để Zun tự gỡ). Lý do thật: Zun không thích mang role trêu",
+                f'đang bị gắn role trêu "{role.name}". Điều Zun nhờ: gỡ giúp role "{role.name}" khỏi Zun. Lý do thật: {ROLE_WHY}',
             ))
     perms = me.guild_permissions
     if not perms.administrator:
@@ -2896,23 +2961,36 @@ def zun_wish(guild):
                 label, use = labels[attr]
                 wishes.append((
                     f"perm:{attr}",
-                    f"chưa có quyền {label}. Điều Zun xin: nhờ bật giúp quyền {label} cho role của Zun. "
-                    f"Lý do thật: thiếu quyền đó thì Zun không {use} được mỗi khi được nhờ",
+                    f"chưa có quyền {label}. Điều Zun nhờ: bật giúp quyền {label} cho role của Zun. "
+                    f"Lý do thật: {ASK_WHY.get(attr) or 'thiếu quyền đó thì Zun không ' + use + ' được'}",
                 ))
     # Soát quyền THẬT mỗi lần: thứ nào xin rồi mà giờ đã có (được cho) thì gạch khỏi sổ, không bao giờ xin lại thứ đang có.
-    missing = {wish_key for wish_key, _ in wishes}
-    latest = max(asked, key=asked.get) if asked else None
+    missing = {wish_key for wish_key, _ in wishes} | {f"role:{role.id}" for role in me.roles}
     granted = [item for item in asked if item not in missing]
     for item in granted:
         asked.pop(item, None)
         _people_dirty = True
-    just_granted = latest is not None and latest in granted
-    # Vừa xin mà chưa được (hoặc bị từ chối) thì nghỉ 6 tiếng; vừa ĐƯỢC CHO thì không phải chờ, còn thiếu gì cứ ngỏ lời tiếp.
-    if asked and not just_granted and now - max(asked.values()) < ASK_GAP_SECONDS:
+    if granted:
+        _ask_granted_at[guild.id] = now
+        return "", ", ".join(wish_label(item) for item in granted), "thanks"
+    if not allow_ask:
+        return None
+    # Vừa hỏi người này xong (chưa được / bị từ chối) thì 6 tiếng sau mới hỏi người này thứ khác; mới ĐƯỢC CHO trong
+    # 1 tiếng qua thì không phải chờ, còn thiếu gì cứ ngỏ lời tiếp.
+    me_key = str(uid)
+    after_grant = now - _ask_granted_at.get(guild.id, 0) < ASK_AFTER_GRANT_SECONDS
+    my_last = max((entry.get(me_key, 0) for entry in asked.values() if isinstance(entry, dict)), default=0)
+    if not after_grant and now - my_last < ASK_GAP_SECONDS:
         return None
     for wish_key, text in wishes:
-        if now - asked.get(wish_key, 0) >= ASK_ITEM_GAP_SECONDS:
-            return wish_key, text
+        entry = asked.get(wish_key) or {}
+        if entry and now - ask_entry_last(entry) >= ask_rest_seconds(ask_entry_last(entry)):
+            asked.pop(wish_key, None)                # nghỉ đủ 2-3 hôm: mở vòng xin mới
+            entry = {}
+            _people_dirty = True
+        if me_key in entry:
+            continue                                 # người này đã được hỏi thứ này trong vòng này
+        return wish_key, text, "more" if after_grant else ("other" if entry else "")
     return None
 
 
@@ -2922,16 +3000,13 @@ def wish_reason(wish_key, guild=None):
     if kind == "perm":
         for attr, label, use in PERM_CHECKS:
             if attr == value:
-                return f"xin quyền {label}, vì thiếu nó thì Zun không {use} được mỗi khi được nhờ"
+                return f"nhờ bật quyền {label}, lý do thật: {ASK_WHY.get(attr) or 'thiếu nó thì Zun không ' + use + ' được'}"
     if kind == "role":
         name = ""
         for role in getattr(getattr(guild, "me", None), "roles", ()) or ():
             if str(role.id) == value:
                 name = role.name
-        return (
-            f"xin gỡ hộ role trêu{' ' + chr(34) + name + chr(34) if name else ''} (hoặc kéo role của Zun lên trên nó), vì Zun không thích "
-            "mang role trêu mà Discord chỉ cho bot gỡ role nằm dưới role cao nhất của nó"
-        )
+        return f"nhờ gỡ hộ role trêu{' ' + chr(34) + name + chr(34) if name else ''} khỏi Zun, lý do thật: {ROLE_WHY}"
     return ""
 
 
@@ -5653,13 +5728,18 @@ async def send_reply(message, content, remember=True, ping=True):
         content = soften_for_respected(content, message.author.id)
     content = (content or "...")[:2000]
     log.info("Zun rep %s ở #%s: %r", message.author, message.channel, content[:300])
+    # Bình thường Zun không ping ai ngoài người đang trả lời. Ngoại lệ duy nhất: vừa được Vy / Hiếu bảo "hỏi người kia đi".
+    ping_users = False
+    refer = _refer_ping.pop(message.author.id, None)
+    if refer and time.time() - refer[1] < 120 and f"<@{refer[0]}>" in content:
+        ping_users = [discord.Object(id=refer[0])]
     sent = await message.reply(
         content,
         mention_author=ping,
         allowed_mentions=discord.AllowedMentions(
             everyone=False,
             roles=False,
-            users=False,
+            users=ping_users,
             replied_user=ping,
         ),
     )
@@ -5870,10 +5950,118 @@ def nam_mood(prompt, history=()):
     return ""
 
 
+NAM_FLIRT_RE = re.compile(
+    r"(?<!\w)(?:thả thính|tha thinh|thả thinh|thính (?:đi|xem|coi|nào)|tán (?:e|em|t|tui)|cua (?:e|em)|nói (?:câu )?(?:gì|j) (?:đó )?ngọt"
+    r"|nói ngọt|khen (?:e|em)|tỏ tình)(?!\w)"
+)
+_NAM_TEASE_WORD_RE = re.compile(
+    r"(?<!\w)(?:béo+|mập+|ngu+|đần+|đao+|gà+|xấu+|lùn+|ngáo+|hâm+|khùng+|điên+g*|dở hơi|ngốc+|ngok|tuất|vô dụng|trẻ trâu|trẩu"
+    r"|đồ quỷ|đáng ghét|đẳng cấp|kém thế|non thế)(?!\w)"
+)
+_NAM_AT_ZUN_RE = re.compile(r"(?<!\w)(?:m|mày|anh|bot|bott|zun)(?!\w)")
+
+
+class _NamTease:
+    """Nấm chê / chọc Zun: có chữ chê VÀ (câu cụt lủn hoặc chĩa vào Zun), để 'bài này ngu ghê' không bị tính là trêu anh."""
+    @staticmethod
+    def search(low):
+        low = low or ""
+        if not _NAM_TEASE_WORD_RE.search(low):
+            return None
+        words = low.split()
+        short = len(words) <= 2 or (len(words) <= 3 and re.search(r"(?<!\w)(?:thế|vãi|vl|quá|thật|ghê|điên+g*)(?!\w)", low))
+        always = re.search(r"(?<!\w)(?:đẳng cấp|vô dụng)(?!\w)", low)
+        return True if short or always or _NAM_AT_ZUN_RE.search(low) else None
+
+
+NAM_TEASE_RE = _NamTease
+_EMOJI_ONLY_RE = re.compile(r"^(?:\s|<a?:\w+:\d+>|[^\w\s])+$")
+
+
+_NAM_BARE_WHY_RE = re.compile(r"^\W*(?:tại sao|vì sao|sao (?:thế|vậy|z|v|dọ|dợ|dị)|sao|why|tại s)\W*$")
+_NAM_SUM_RE = re.compile(r"^\W*\d{1,3}\s*[+\-x*×:/]\s*\d{1,3}\s*(?:=|bằng|là)?\s*(?:mấy|bao nhiêu|bn)?\W*$")
+
+
+_NAM_REAL_NEED_RE = re.compile(
+    r"(?<!\w)(?:bài tập|bài này|câu này|đề này|code|lệnh|lỗi|bug|cài|tải|link|giá|hướng dẫn|dịch|kiểm tra|check|thông tin|deadline"
+    r"|kiểm tra|thi|nộp|giúp e|giúp em|chỉ e|chỉ em)(?!\w)"
+)
+
+
+def _nam_is_banter(text):
+    low = (text or "").strip().lower()
+    return bool(
+        NAM_TEASE_RE.search(low) or NAM_FLIRT_RE.search(low) or _NAM_SUM_RE.match(low) or _NAM_BARE_WHY_RE.match(low)
+        or re.search(r"(?<!\w)đố(?!\w)", low)
+    )
+
+
+def nam_playful(prompt, history=()):
+    """Nấm hỏi TRÊU chứ không cần kiến thức: đố vui, phép tính ai cũng biết, vặn cụt lủn 'tại sao', hoặc một câu hỏi ngắn
+    ngay giữa lúc hai đứa đang trêu qua trêu lại. Việc thật (bài tập, code, lệnh, link...) thì không tính."""
+    low = (prompt or "").strip().lower()
+    if not low or _NAM_REAL_NEED_RE.search(low):
+        return False
+    if _NAM_SUM_RE.match(low) or re.search(r"(?<!\w)đố(?!\w)", low):
+        return True
+    asked = [m.get("content") for m in list(history)[-6:] if m.get("role") == "user" and isinstance(m.get("content"), str)]
+    banter = any(_nam_is_banter(text) for text in asked[-3:])
+    if _NAM_BARE_WHY_RE.match(low):
+        return banter
+    return banter and len(low) <= 45 and bool(NAM_INFO_RE.search(low) or "?" in low or re.search(r"(?<!\w)(?:mấy|gì|j|ai|đâu|sao)(?!\w)", low))
+
+
+def nam_recent_lines(history, limit=3):
+    """Mấy câu Zun vừa nói với Nấm, để nhắc model đừng dùng lại."""
+    lines = []
+    for item in list(history)[-8:]:
+        if item.get("role") == "assistant" and isinstance(item.get("content"), str):
+            lines.append(" / ".join(part.strip() for part in item["content"].split("\n") if part.strip())[:80])
+    return lines[-limit:]
+
+
 def nam_mood_hint(prompt, history=(), serious=False, brief=False):
     """Nhắc model lượt này phải dỗ / được ngọt / trả lời thật, theo tâm trạng Nấm."""
     mood = nam_mood(prompt, history)
+    low = (prompt or "").lower()
+    flirt = mood != "upset" and bool(NAM_FLIRT_RE.search(low))
+    tease = (
+        not flirt and not serious and mood in ("", "linger") and len(low) <= 60
+        and bool(NAM_TEASE_RE.search(low))
+    )
     hints = []
+    said = nam_recent_lines(history)
+    if said and mood != "upset":
+        hints.append(
+            "[Mấy lượt trước Zun đã nói: " + "; ".join(f'"{line}"' for line in said) + ". Lượt này CẤM dùng lại các câu đó, "
+            "cấm dùng lại cùng khuôn câu / cùng cách mở đầu / cùng một ý chối: phải là ý mới.]"
+        )
+    if flirt:
+        hints.append(
+            "[LƯỢT NÀY Nấm bảo anh thả thính / nói ngọt cho em nghe: làm NGAY, cấm từ chối, cấm nói 'khum thả thính'. Thả đúng 1 câu "
+            "thính dành cho chính em, tự nghĩ: có ý, lanh, có chút chơi chữ; ưu tiên bắt từ chính chuyện hai đứa vừa nói ở mấy "
+            "lượt trước hoặc từ thứ của riêng hai đứa (Roblox, Blender, đồ ăn em thích). Cấm mấy mô-típ cũ rích: sao trên trời, "
+            "nhà anh thiếu, đường vào tim, bác sĩ / thuốc, gom mây gom gió, bản đồ. Không sến dài dòng, không giải thích câu thính. "
+            "1–2 dòng ngắn.]"
+        )
+    elif tease:
+        hints.append(
+            "[LƯỢT NÀY Nấm đang trêu / chọc anh cho vui (không phải dỗi). Đừng chỉ chối kiểu 'anh hog ... mò', đừng nhắc lại y lời "
+            "em. Đáp cho có duyên và lanh: lái lời trêu thành một câu ngọt bất ngờ, hoặc trêu yêu lại em một chút cho em bật cười "
+            "(không chê ngoại hình em, không cay cú, không dỗi ngược). 1–2 dòng ngắn, mỗi lượt một ý khác hẳn.]"
+        )
+    elif not serious and mood != "upset" and nam_playful(prompt, history):
+        hints.append(
+            "[LƯỢT NÀY Nấm đang HỎI TRÊU (đố vui, hỏi vặn, hỏi chơi giữa lúc hai đứa đang chọc nhau), không cần kiến thức. CẤM trả "
+            "lời nghiêm túc, cấm giảng giải như sách. Đáp 1–2 dòng ngắn, hóm và thông minh: bắt đúng ý trêu của em, bất ngờ, được "
+            "nũng, được lái sang chuyện hai đứa mình (kiểu tính bằng anh với em chứ không tính bằng số). Nếu câu có đáp án thật "
+            "thì vẫn không nói sai, chỉ là nói theo kiểu đùa. Tự nghĩ, không lặp ý lượt trước.]"
+        )
+    elif _EMOJI_ONLY_RE.match(prompt or "") and mood != "upset":
+        hints.append(
+            "[Nấm chỉ gửi emoji / sticker: đáp theo cảm xúc của emoji đó và nối tiếp chuyện đang nói bằng một ý MỚI, 1 dòng ngắn, "
+            "không lặp lại câu lượt trước.]"
+        )
     if mood == "upset":
         hints.append(
             "[LƯỢT NÀY: Nấm ĐANG DỖI / BUỒN / GHEN. Chỉ dỗ: ngạc nhiên nũng, thương, xin lỗi nếu em trách, nói iu. "
@@ -5896,7 +6084,14 @@ def nam_mood_hint(prompt, history=(), serious=False, brief=False):
             "[Nấm đang hỏi chuyện ngoài đời lúc này của anh thật. Zun là bot nên KHÔNG biết: nói thật ngọt ngào là "
             "bot hog bt anh ấy đang làm gì, em nhắn anh ấy nàa. Cấm khẳng định, cấm phủ nhận.]"
         )
+    if serious and flirt:
+        serious = False
     if serious:
+        hints.append(
+            "[NGOẠI LỆ, xét trước: nếu câu em hỏi rõ ràng là hỏi đùa / đố vui / hỏi vặn một chuyện hiển nhiên ai cũng biết (kiểu "
+            "1+1 bằng mấy, rồi vặn tiếp 'tại sao') thì em đang chọc anh chứ không cần kiến thức: KHÔNG giảng giải như sách. Đáp 1 "
+            "dòng lanh, hóm, thông minh, được nũng và được lái sang chuyện hai đứa mình. Còn câu hỏi thật thì theo luật dưới.]"
+        )
         hints.append(
             "[LƯỢT NÀY Nấm đang hỏi thông tin / nói chuyện nghiêm túc: TIẾT CHẾ giọng nũng. Trả lời ĐÚNG, rõ, đủ ý bằng "
             "tiếng Việt bình thường dễ hiểu (hỏi ngắn thì đáp 1 dòng, cần thì viết vài dòng đầy đủ), vẫn xưng anh gọi em "
@@ -5910,7 +6105,7 @@ def nam_mood_hint(prompt, history=(), serious=False, brief=False):
                 "Vd em hỏi 'thủ đô việt nam ở đâu' thì đáp 'ở hà nội á', KHÔNG đáp kiểu 'thủ đô việt nam ở hà nội á, em muốn "
                 "đi đến đó à em iu'.]"
             )
-    elif not mood:
+    elif not mood and not flirt and not tease:
         hints.append("[LƯỢT NÀY chuyện thường ngày: 1–2 dòng đúng chuyện em nói, không chốt bằng câu iu / thưn.]")
     return "\n".join(hints)
 
@@ -6674,43 +6869,113 @@ async def ai_chat(gid, key, prompt, extra_context="", user_name="", image_blocks
     if about_block:
         chat_rule += "\n" + about_block
     wish = None
+    refer_key = refer_target = None
+    ask_stage = ""
     if is_respected:
         chat_rule += "\n\n" + respect_rule(key[1])
-        # Đang nói chuyện rảnh (không phải câu hỏi, không phải lệnh) thì Zun nhân tiện xin thứ nó đang thiếu.
+        global _people_dirty
+        r_call = RESPECTED[key[1]][1]
+        pend_key = (gid, key[1])
+        pending = _ask_pending.get(pend_key)
+        if pending and time.time() - pending[2] > ASK_PENDING_SECONDS:
+            _ask_pending.pop(pend_key, None)
+            pending = None
+        # Chỉ mở lời khi đang nói chuyện rảnh (không phải câu hỏi, không phải lệnh) VÀ kênh lúc đó chỉ có Zun với người này.
         idle_chat = (
             not serious and not extra_context and "?" not in prompt and prompt != BARE_PING_PROMPT
-            and not ADMIN_HINT_RE.search(prompt or "")
+            and not ADMIN_HINT_RE.search(prompt or "") and only_us_talking(gid, channel_id, key[1])
         )
-        guild_obj = bot.get_guild(gid) if idle_chat and isinstance(gid, int) else None
-        wish = zun_wish(guild_obj) if guild_obj is not None else None
-        if wish:
-            global _people_dirty
-            zun_asks.setdefault(str(gid), {})[wish[0]] = int(time.time())
-            _people_dirty = True
-            r_call = RESPECTED[key[1]][1]
-            log.info("Zun xin %s: %s", user_name, wish[0])
+        guild_obj = bot.get_guild(gid) if isinstance(gid, int) else None
+        wish = zun_wish(guild_obj, idle_chat and not pending, key[1]) if guild_obj is not None else None
+        if wish and wish[2] == "thanks":
+            # Thứ từng xin đã được cho: lượt này chỉ cảm ơn, không xin thêm (xin tiếp để lượt rảnh sau).
+            log.info("Zun được cho: %s", wish[1])
             chat_rule += (
-                f"\n[NHÂN LÚC ĐANG NÓI CHUYỆN RẢNH: Zun {wish[1]}. Lượt này Zun đáp câu của {r_call} thật ngắn cho tự nhiên, rồi mở "
-                f"lời xin {r_call} đúng điều trên: 1 câu ngắn, nhẹ nhàng, lễ phép, bằng lời của mình, nói rõ Zun xin cái gì (phải có "
-                "chữ 'role' hoặc 'quyền') và vì sao theo đúng lý do thật ở trên, không bịa lý do khác, không đọc như thông báo, "
-                "không liệt kê nhiều quyền. Thêm ý không tiện thì thôi cũng không sao. "
-                f"Thấy lúc này không hợp để xin ({r_call} đang bực, đang vội, đang nói chuyện nghiêm túc) thì thôi không xin.]"
+                f"\n[Việc Zun từng ngỏ lời nhờ ({wish[1]}) nay đã được giúp rồi. Nếu {r_call} là người giúp hoặc vừa nhắc tới chuyện "
+                f"đó thì Zun cảm ơn {r_call} thật lòng: ngắn, ấm, có thể đùa nhẹ một câu, bằng lời của mình. {r_call.capitalize()} "
+                "không liên quan và không nhắc tới thì thôi, không tự kể. Lượt này không nhờ thêm gì.]"
+            )
+            wish = None
+        elif pending:
+            # Nhịp 2: lượt trước Zun đã rào đón, giờ người ta hỏi lại thì mới nói ra việc muốn nhờ.
+            ask_stage = "reveal"
+            chat_rule += (
+                f"\n[Lượt trước Zun vừa rào đón với {r_call} là có việc muốn nhờ, CHƯA nói là việc gì. Việc đó: Zun {pending[1]}.\n"
+                f"- {r_call.capitalize()} hỏi lại là việc gì / bảo nói đi / gật đầu / tỏ ý chịu nghe: giờ Zun mới nói ra. Nhờ đúng MỘT "
+                "thứ đó, gọi đúng tên role / tên quyền (trong câu phải có chữ 'role' hoặc 'quyền'), ở dạng hỏi xin chứ không sai bảo, "
+                f"vẫn hơi ngại, nhẹ, vui, có thể tự trêu mình một chút; cho {r_call} thấy từ chối cũng chẳng sao (bằng vài chữ của riêng "
+                "mình, mỗi lần một cách nói). Không nói lý do, không giải thích (bị hỏi vì sao mới nói, và chỉ nói đúng lý do thật). "
+                "Không chê cái role, không kêu ngứa mắt / khó chịu / ngượng, không doạ dỗi hay tủi thân, không nịnh, không kể khổ, "
+                "không than, không nài. "
+                "Cả lượt khoảng 12-20 từ.\n"
+                f"- {r_call.capitalize()} gạt đi / bảo thôi / không muốn nghe / nói sang chuyện khác: Zun cười cho qua, KHÔNG nói ra "
+                "việc đó nữa, không nài, cứ đáp câu của người ta như thường.]"
+            )
+        elif wish:
+            # Nhịp 1: Zun ngại, chỉ rào đón là có việc muốn nhờ, chưa nói việc gì.
+            ask_stage = "tease"
+            chat_rule += (
+                f"\n[NHÂN LÚC CHỈ CÓ ZUN VỚI {r_call.upper()} ĐANG NÓI CHUYỆN: Zun có một việc muốn nhờ {r_call} nhưng NGẠI, nên chưa nói "
+                "ngay là việc gì.\n"
+                f"Trước hết XEM KHÔNG KHÍ: chỉ khi {r_call} nói rõ là đang mệt, buồn, bực, vội, bận hoặc đang nói chuyện nghiêm túc thì "
+                f"lượt này Zun chỉ quan tâm hỏi han {r_call} cho tử tế, không rào đón, không nhờ vả gì.\n"
+                f"Còn không khí bình thường hoặc vui thì lượt này Zun mở lời luôn, đừng để dành: đáp câu của {r_call} trước, thật ngắn "
+                f"mà có để tâm tới điều {r_call} vừa nói, rồi RÀO ĐÓN như một người đang ngại: cho {r_call} biết mình có một việc muốn "
+                f"nhờ / một yêu cầu nho nhỏ, và hỏi {r_call} có chịu nghe / chấp nhận được không (trong câu có chữ 'nhờ', 'xin' hoặc "
+                "'yêu cầu').\n"
+                "- TUYỆT ĐỐI chưa nói đó là việc gì: không nhắc chữ 'role', 'quyền', không gợi ý nội dung. Đợi người ta hỏi lại mới nói.\n"
+                "- Lượt nào Zun CÓ rào đón thì viết thêm đúng chuỗi <<ngỏ>> ở cuối câu (người đọc không thấy chuỗi này); lượt chỉ hỏi "
+                "han, không rào đón thì không viết.\n"
+                "- Giọng ngại ngại, nhẹ, dễ mến; không nịnh, không kể khổ, không làm quá.\n"
+                "- NGẮN như người ngại mở miệng: câu đáp đầu chỉ 2-4 từ, câu rào đón tối đa 12 từ, không hỏi thêm chuyện khác. "
+                "Lời của chính Zun, mỗi lần mở lời một kiểu."
+                + (
+                    "\n- Zun vừa được giúp một việc KHÁC cách đây chưa lâu; lần này là việc mới, chưa nhờ bao giờ, nên vẫn mở lời "
+                    "như thường: tự nhận là mình được đà nhờ thêm, nói cho nhẹ và vui."
+                    if wish[2] == "more" else ""
+                )
+                + "]"
             )
         else:
-            # Mới xin trong 1 ngày qua: nhớ là mình đã xin gì và vì sao, để bị hỏi lại thì nói đúng lý do thật.
-            recent = [
-                (ts, item) for item, ts in zun_asks.get(str(gid), {}).items() if time.time() - ts < 86400
+            # Mới hỏi người này trong 1 ngày qua: nhớ là mình đã nhờ gì và vì sao, để bị hỏi lại thì nói đúng lý do thật,
+            # và người này bảo "hỏi người kia đi" thì ping người kia hỏi luôn.
+            me_key = str(key[1])
+            mine = [
+                (entry[me_key], item) for item, entry in zun_asks.get(str(gid), {}).items()
+                if isinstance(entry, dict) and time.time() - entry.get(me_key, 0) < 86400
             ]
-            if recent:
-                reason = wish_reason(max(recent)[1], bot.get_guild(gid) if isinstance(gid, int) else None)
+            if mine:
+                refer_key = max(mine)[1]
+                reason = wish_reason(refer_key, guild_obj)
+                entry = zun_asks[str(gid)][refer_key]
+                others = [i for i in RESPECTED if i != key[1]]
+                left = [i for i in others if str(i) not in entry]
                 if reason:
-                    r_call = RESPECTED[key[1]][1]
                     chat_rule += (
-                        f"\n[Gần đây Zun đã mở lời {reason}. Nếu {r_call} hỏi lại vì sao cần / sao phải nâng / sao phải gỡ / để làm gì "
-                        "thì lý do DUY NHẤT được nói là lý do thật vừa ghi, bằng lời của mình, ngắn gọn, lễ phép; cấm bịa lý do "
-                        "khác (vướng mắt, cho đẹp, cho tiện...), không nói quá lên. "
-                        f"{r_call.capitalize()} không nhắc tới thì Zun cũng không tự nhắc lại. {r_call.capitalize()} cho thì cảm ơn, không cho thì thôi.]"
+                        f"\n[Gần đây Zun đã mở lời với {r_call}: {reason}. Nếu {r_call} hỏi lại vì sao cần / sao phải nâng / sao phải gỡ "
+                        "/ để làm gì thì Zun PHẢI nói lý do (không lảng, không chỉ 'dạ thôi cũng được'): đúng 1 câu ngắn, thật thà, giọng "
+                        "nhẹ và dễ mến, lý do DUY NHẤT được nói là lý do thật vừa ghi, bằng lời của mình; cấm bịa lý do khác (vướng mắt, "
+                        f"cho đẹp, cho tiện...), không nói quá lên, không ép; nói xong vẫn để {r_call} tự quyết. "
+                        f"{r_call.capitalize()} không nhắc tới thì Zun cũng không tự nhắc lại. {r_call.capitalize()} cho thì cảm ơn thật lòng, "
+                        f"ngắn, ấm áp; {r_call} không cho thì Zun vui vẻ nhận luôn, không dỗi, không trách, không cố thuyết phục thêm."
                     )
+                    if left:
+                        refer_target = left[0]
+                        o_name, o_call = RESPECTED[refer_target]
+                        chat_rule += (
+                            f"\nRIÊNG trường hợp {r_call} bảo Zun đi hỏi / đi nhờ {o_name} (hoặc nói việc này để {o_name} lo, {o_name} mới "
+                            f"làm được): đó là cơ hội, Zun làm theo NGAY trong lượt này. Dạ một tiếng thật ngắn với {r_call}, rồi gọi "
+                            f"{o_name} bằng cách viết ĐÚNG nguyên chuỗi <@{refer_target}> và ngỏ lời nhờ {o_name} luôn trong cùng tin: gọi "
+                            f"{o_name} là {o_call}, xưng tôi, nói là {r_call} bảo qua hỏi, nói rõ nhờ gì (có chữ 'role' hoặc 'quyền'), "
+                            f"ngắn, dễ mến, để {o_call} thoải mái từ chối. Chỉ gọi {o_name} khi {r_call} thật sự bảo đi hỏi {o_name}; "
+                            f"{r_call} chỉ từ chối thôi thì không gọi ai.]"
+                        )
+                    else:
+                        names = ", ".join(RESPECTED[i][0] for i in others)
+                        chat_rule += (
+                            f"\n{names} cũng đã được Zun hỏi việc này rồi. Nên nếu {r_call} từ chối, hoặc lại bảo Zun đi hỏi {names}, "
+                            "thì Zun cười xoà cho qua, nói nhẹ là thôi để hôm khác, không gọi / ping ai nữa, không nài, không trách ai.]"
+                        )
     peace_demand = False                             # đòi làm hoà mà không xin lỗi: Zun phải mở miệng đuổi
     track_grudge = not is_vip_chat and not is_respected and not code_mode and not help_mode
     if track_grudge:  # boss, Nấm và người được tôn trọng thì Zun không bao giờ giận
@@ -6729,7 +6994,7 @@ async def ai_chat(gid, key, prompt, extra_context="", user_name="", image_blocks
         situation = nam_situation_context(prompt)
         if situation:
             chat_rule += "\n" + situation
-        nam_serious = nam_is_serious(prompt, nam_mood(prompt, memory[key]), serious)
+        nam_serious = nam_is_serious(prompt, nam_mood(prompt, memory[key]), serious) and not nam_playful(prompt, memory[key])
         nam_brief = nam_serious and not code_mode and not image_blocks and nam_wants_brief(prompt)
         mood_hint = nam_mood_hint(prompt, memory[key], serious=nam_serious, brief=nam_brief)
         if mood_hint:
@@ -6849,13 +7114,39 @@ async def ai_chat(gid, key, prompt, extra_context="", user_name="", image_blocks
         answer,
         channel_id=channel_id,
         technical=code_mode or is_technical_prompt(prompt) or bool(extra_context and "[Nội dung file" in extra_context),
-        casual=not serious and not is_vip_chat and lazy_level(gid) > 0,
+        casual=not serious and not is_vip_chat and not is_respected and lazy_level(gid) > 0,
         keep_lines=is_girlfriend,
     )
     if short_talk and not serious and not extra_context:
         answer = trim_small_talk(answer)             # chuyện phiếm: không để câu dài hai ba vế
-    if is_respected and wish and not re.search(r"quyền|role|vai trò", answer or "", re.IGNORECASE):
-        zun_asks.get(str(gid), {}).pop(wish[0], None)  # lượt này Zun chưa mở lời được: coi như chưa xin, lần rảnh sau xin
+    if ask_stage:
+        asked_now = ""
+        if ask_stage == "tease":
+            tagged = bool(ASK_TEASE_TAG_RE.search(answer or ""))
+            answer = ASK_TEASE_TAG_RE.sub("", answer or "").strip() or answer
+            if ASK_NAMED_RE.search(answer or ""):
+                asked_now = wish[0]                  # Zun nói thẳng luôn rồi: tính là đã hỏi
+            elif tagged or ASK_TEASE_RE.search(answer or ""):
+                _ask_pending[(gid, key[1])] = (wish[0], wish[1], time.time())
+                log.info("Zun rào đón %s: %s", user_name, wish[0])
+            # không rào đón được (không khí không hợp): coi như chưa có gì, lần rảnh sau mở lời
+        else:
+            # Đã rào đón rồi: người ta nghe thì Zun nói ra, người ta gạt đi thì thôi. Cả hai đều tính là đã hỏi người này.
+            pending = _ask_pending.pop((gid, key[1]), None)
+            asked_now = pending[0] if pending else ""
+        if asked_now:
+            zun_asks.setdefault(str(gid), {}).setdefault(asked_now, {})[str(key[1])] = int(time.time())
+            _people_dirty = True
+            log.info("Zun xin %s: %s (%s)", user_name, asked_now, "đã nói ra" if ASK_NAMED_RE.search(answer or "") else "bị gạt đi")
+    if is_respected and refer_target:
+        if re.search(rf"<@!?{refer_target}>", answer or ""):
+            # Được bảo "hỏi người kia đi": Zun đã gọi người kia lên hỏi, ghi là đã hỏi cả người đó.
+            zun_asks.setdefault(str(gid), {}).setdefault(refer_key, {})[str(refer_target)] = int(time.time())
+            _refer_ping[key[1]] = (refer_target, time.time())
+            _people_dirty = True
+            log.info("Zun được %s bảo đi hỏi %s: %s", user_name, RESPECTED[refer_target][0], refer_key)
+    elif is_respected:
+        answer = re.sub(r"\s*<@!?(?:%s)>" % "|".join(str(i) for i in RESPECTED), "", answer or "").strip() or answer
     if is_girlfriend and "```" not in answer:
         answer = trim_nam_filler(soften_for_nam(answer), nam_mood(prompt, memory[key]), nam_serious)
         if nam_serious:  # chuyện nghiêm túc: gỡ luôn chữ kéo dài model lỡ viết
