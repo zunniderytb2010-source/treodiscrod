@@ -818,6 +818,7 @@ owner_talk = defaultdict(lambda: deque(maxlen=OWNER_TALK_KEEP))    # id người
 _owner_talk_seen = defaultdict(int)                                 # id -> tổng số câu đã ghi
 _owner_talk_done = {}                                               # id -> tổng số câu lúc học lần gần nhất
 _owner_talk_names = {}                                              # id -> tên hiển thị thấy gần nhất
+zun_asks = {}                                                       # id server (chuỗi) -> {thứ đã xin: lúc xin}
 _people_loaded_ok = False                # đã nạp được dữ liệu thật (file local / backup DM) -> mới được đè backup
 
 
@@ -883,6 +884,7 @@ def _people_payload():
         "people": people_memory, "lazy": guild_lazy,
         "boss_talk": {uid: list(lines) for uid, lines in owner_talk.items() if lines},
         "boss_talk_done": dict(_owner_talk_done),
+        "asks": zun_asks,
     }
 
 
@@ -911,6 +913,15 @@ def _apply_people_payload(raw, merge=False):
     for uid, lines in talk.items():
         if isinstance(lines, list) and not owner_talk.get(str(uid)):
             owner_talk[str(uid)].extend(_clean_short(line, OWNER_TALK_CHARS) for line in lines if line)
+    asks = raw.get("asks") if isinstance(raw.get("asks"), dict) else {}
+    for gid_key, items in asks.items():
+        if isinstance(items, dict):
+            mine = zun_asks.setdefault(str(gid_key), {})
+            for item, ts in items.items():
+                try:
+                    mine[str(item)] = max(mine.get(str(item), 0), int(ts))
+                except (TypeError, ValueError):
+                    continue
     done = raw.get("boss_talk_done") if isinstance(raw.get("boss_talk_done"), dict) else {}
     for uid, count in done.items():
         try:
@@ -1071,7 +1082,8 @@ def respect_rule(user_id):
         "bật lại, cãi tay đôi.\n"
         f"- {call.capitalize()} có trêu, nói nặng hay chê Zun thì Zun vẫn nhẹ nhàng, không cáu, không đáp trả.\n"
         f"- {call.capitalize()} nhờ gì thì giúp tận tình. {call.capitalize()} bảo sắp xếp / thay đổi gì trong server thì nghe theo, "
-        "không cãi, không hỏi vặn. Không bịa là đã làm việc chưa làm.]"
+        "không cãi, không hỏi vặn. Không bịa là đã làm việc chưa làm.\n"
+        f"- Zun từng xin {call} điều gì mà {call} không cho, hoặc lờ đi, thì vui vẻ cho qua: không nài, không dỗi, không nhắc lại.]"
     )
 
 
@@ -2663,6 +2675,7 @@ ROLE_JUDGE_PROMPT = (
     'Trả về DUY NHẤT JSON: {"mock": [số thứ tự, ...]} (không có thì mảng rỗng).'
 )
 _role_verdicts = {}            # (id role, tên) -> True nếu là role trêu
+_role_stuck_why = {}           # id server -> vì sao lần gần nhất không gỡ được role trêu
 
 
 async def judge_mock_roles(roles):
@@ -2707,21 +2720,28 @@ async def drop_mock_roles(guild, only=None):
     roles = [r for r in (only if only is not None else me.roles) if not r.is_default() and not r.managed]
     if not roles:
         return [], []
-    removed, stuck = [], []
+    removed, stuck, why = [], [], []
     for role in await judge_mock_roles(roles):
-        if not me.guild_permissions.manage_roles or role >= me.top_role:
+        if not me.guild_permissions.manage_roles:
             stuck.append(role.name)
+            why.append("Zun chưa có quyền Manage Roles (Quản lý vai trò)")
+            continue
+        if role >= me.top_role:
+            stuck.append(role.name)
+            why.append(f'role "{role.name}" đang là role cao nhất của Zun hoặc nằm trên role cao nhất của Zun, Discord không cho tự gỡ')
             continue
         try:
             await me.remove_roles(role, reason="Zun không thích bị gắn role trêu")
             removed.append(role.name)
-        except discord.HTTPException:
+        except discord.HTTPException as exc:
             stuck.append(role.name)
+            why.append(f"Discord từ chối ({type(exc).__name__})")
+    _role_stuck_why[guild.id] = "; ".join(dict.fromkeys(why))
     if removed:
         log.info("Zun tự gỡ role trêu khỏi mình ở %s: %s", guild.name, ", ".join(removed))
         log_event(guild, "Zun tự gỡ role trêu khỏi mình: " + ", ".join(removed), key=("zunrole", guild.id, tuple(removed)))
     if stuck:
-        log.info("Zun dính role trêu mà không gỡ được ở %s: %s", guild.name, ", ".join(stuck))
+        log.info("Zun dính role trêu mà không gỡ được ở %s: %s | lý do: %s", guild.name, ", ".join(stuck), _role_stuck_why[guild.id])
     return removed, stuck
 
 
@@ -2769,6 +2789,158 @@ LAZY_AI_NOTE = (
     "trả lời cho có hoặc than mỏi theo đúng chuyện đang nói, không hỏi lại, không nhiệt tình.]"
 )
 BARE_PING_PROMPT = "(gọi Zun, chưa nói gì thêm)"
+BARE_PING_NOTE = (
+    "[Người này chỉ gọi / ping Zun chứ CHƯA nói gì. Zun đáp như người đang lười bị gọi: đúng 1 đến 3 từ, cụt, kiểu ừ hử "
+    "cho có. KHÔNG kèm tên hay biệt danh người gọi, không hỏi dài ('gọi t có gì', 'có việc gì không'), không giải thích, "
+    "không than, không chửi, không bảo người ta 'sủa' hay 'lắm mồm'. Mỗi lần một kiểu, không lặp câu vừa dùng. Vẫn đúng xưng hô / thái độ đã quy định với người này "
+    "(người được tôn trọng thì lễ phép, người yêu thì ngọt) nhưng cũng chỉ 1 đến 3 từ.]"
+)
+
+
+SHORT_TALK_RULE = (
+    " ĐỘ DÀI: mặc định chỉ 1 câu ngắn khoảng 3-8 từ, đúng MỘT ý, như người lười gõ. Cấm nối thêm vế bình luận / cảm thán "
+    "thứ hai sau dấu phẩy (kiểu '..., cay vãi', '..., chán thế'), cấm vừa trả lời vừa hỏi lại. Chỉ viết dài hơn khi câu hỏi "
+    "thật sự cần (kiến thức, giải thích, số liệu server, kể lại chuyện) và vẫn gọn nhất có thể."
+)
+SMALL_TALK_WORDS = 9
+
+
+def trim_small_talk(text):
+    """Lưới chặn cho chuyện phiếm: model vẫn viết dài thì chỉ giữ vế đầu (không cắt giữa vế)."""
+    if not text or "\n" in text.strip() or "```" in text or "http" in text:
+        return text
+    words = text.split()
+    if len(words) <= SMALL_TALK_WORDS:
+        return text
+    match = re.search(r"[,.;!?…]", text)
+    if not match:
+        return text
+    head = text[:match.start()].strip()
+    if len(head.split()) < 2:
+        return text
+    return head + ("?" if match.group(0) == "?" else "")
+
+
+PERM_CHECKS = (
+    ("manage_roles", "Manage Roles (Quản lý vai trò)", "thêm / gỡ role cho mọi người khi được nhờ, và tự gỡ role trêu khỏi chính mình"),
+    ("moderate_members", "Moderate Members (Hạn chế thành viên)", "mute / bỏ mute"),
+    ("kick_members", "Kick Members", "kick"),
+    ("ban_members", "Ban Members", "ban / gỡ ban"),
+    ("manage_channels", "Manage Channels (Quản lý kênh)", "tạo / xoá / đổi tên / khoá kênh"),
+    ("manage_messages", "Manage Messages (Quản lý tin nhắn)", "xoá tin, ghim tin"),
+    ("manage_nicknames", "Manage Nicknames", "đổi biệt danh người khác"),
+    ("view_audit_log", "View Audit Log (Xem nhật ký)", "ghi sổ ai mute / ban / đổi role"),
+)
+
+
+def permission_report(guild):
+    """Zun tự soát quyền của mình trong server: đang thiếu gì, role nào nằm trên nó. Không gọi AI."""
+    me = getattr(guild, "me", None)
+    if me is None:
+        return "không đọc được thông tin của Zun trong server này"
+    perms = me.guild_permissions
+    lines = [f"**quyền của Zun ở {guild.name}**"]
+    if perms.administrator:
+        lines.append("có Administrator nên đủ mọi quyền (vẫn chỉ đụng được role / người nằm DƯỚI role cao nhất của Zun)")
+    else:
+        have = [label for attr, label, _ in PERM_CHECKS if getattr(perms, attr, False)]
+        lack = [f"{label}: cần để {use}" for attr, label, use in PERM_CHECKS if not getattr(perms, attr, False)]
+        lines.append("đang có: " + (", ".join(have) if have else "chưa có quyền quản trị nào"))
+        lines.append("đang thiếu:\n" + "\n".join("- " + item for item in lack) if lack else "không thiếu quyền nào trong danh sách")
+    top = me.top_role
+    above = [r.name for r in sorted(guild.roles, key=lambda r: r.position, reverse=True) if r.position >= top.position and r != top and not r.is_default()]
+    lines.append(f"role cao nhất của Zun: {top.name} (vị trí {top.position})")
+    if above:
+        lines.append(
+            f"có {len(above)} role nằm trên / ngang, Zun không đụng được các role này và người mang chúng: "
+            + ", ".join(above[:12]) + (" ..." if len(above) > 12 else "")
+        )
+    stuck = _role_stuck_why.get(guild.id)
+    if stuck:
+        lines.append("lần gần nhất không gỡ được role trêu vì: " + stuck)
+    lines.append(
+        "Discord không cho bot tự nâng quyền của chính nó. Muốn Zun làm được nhiều hơn: vào Server Settings > Roles, "
+        "kéo role của Zun lên trên các role nó cần quản, và bật các quyền đang thiếu cho role đó."
+    )
+    return "\n".join(lines)[:1900]
+
+
+# Zun tự xin người được tôn trọng (Vy, Hiếu) thứ nó đang thiếu, lúc nói chuyện rảnh chứ không phải lúc đang được hỏi.
+# Mỗi server tối đa 1 lần xin / 6 tiếng; mỗi thứ xin rồi thì 7 ngày sau mới nhắc lại (được cho thì hết thiếu, khỏi xin).
+ASK_GAP_SECONDS = 6 * 3600
+ASK_ITEM_GAP_SECONDS = 7 * 86400
+ASK_PERMS = ("manage_roles", "moderate_members", "manage_messages", "manage_channels", "kick_members")
+
+
+def zun_wish(guild):
+    """Thứ Zun đang muốn xin ở server này: (khoá, mô tả cho AI) hoặc None nếu không thiếu gì / vừa xin xong."""
+    me = getattr(guild, "me", None)
+    if me is None:
+        return None
+    global _people_dirty
+    now = time.time()
+    asked = zun_asks.setdefault(str(guild.id), {})
+    wishes = []
+    for role in me.roles:
+        if _role_verdicts.get((role.id, role.name)) and not role.managed:
+            wishes.append((
+                f"role:{role.id}",
+                f'đang bị gắn role trêu "{role.name}" mà tự gỡ không được. Điều Zun xin: nhờ gỡ giúp role "{role.name}" khỏi Zun '
+                "(hoặc kéo role của Zun lên trên role đó để Zun tự gỡ). Lý do thật: Zun không thích mang role trêu",
+            ))
+    perms = me.guild_permissions
+    if not perms.administrator:
+        labels = {attr: (label, use) for attr, label, use in PERM_CHECKS}
+        for attr in ASK_PERMS:
+            if not getattr(perms, attr, False):
+                label, use = labels[attr]
+                wishes.append((
+                    f"perm:{attr}",
+                    f"chưa có quyền {label}. Điều Zun xin: nhờ bật giúp quyền {label} cho role của Zun. "
+                    f"Lý do thật: thiếu quyền đó thì Zun không {use} được mỗi khi được nhờ",
+                ))
+    # Soát quyền THẬT mỗi lần: thứ nào xin rồi mà giờ đã có (được cho) thì gạch khỏi sổ, không bao giờ xin lại thứ đang có.
+    missing = {wish_key for wish_key, _ in wishes}
+    latest = max(asked, key=asked.get) if asked else None
+    granted = [item for item in asked if item not in missing]
+    for item in granted:
+        asked.pop(item, None)
+        _people_dirty = True
+    just_granted = latest is not None and latest in granted
+    # Vừa xin mà chưa được (hoặc bị từ chối) thì nghỉ 6 tiếng; vừa ĐƯỢC CHO thì không phải chờ, còn thiếu gì cứ ngỏ lời tiếp.
+    if asked and not just_granted and now - max(asked.values()) < ASK_GAP_SECONDS:
+        return None
+    for wish_key, text in wishes:
+        if now - asked.get(wish_key, 0) >= ASK_ITEM_GAP_SECONDS:
+            return wish_key, text
+    return None
+
+
+def wish_reason(wish_key, guild=None):
+    """Lý do THẬT của thứ Zun đã xin, để ai hỏi 'sao phải nâng / cần làm gì' thì Zun trả lời đúng."""
+    kind, _, value = (wish_key or "").partition(":")
+    if kind == "perm":
+        for attr, label, use in PERM_CHECKS:
+            if attr == value:
+                return f"xin quyền {label}, vì thiếu nó thì Zun không {use} được mỗi khi được nhờ"
+    if kind == "role":
+        name = ""
+        for role in getattr(getattr(guild, "me", None), "roles", ()) or ():
+            if str(role.id) == value:
+                name = role.name
+        return (
+            f"xin gỡ hộ role trêu{' ' + chr(34) + name + chr(34) if name else ''} (hoặc kéo role của Zun lên trên nó), vì Zun không thích "
+            "mang role trêu mà Discord chỉ cho bot gỡ role nằm dưới role cao nhất của nó"
+        )
+    return ""
+
+
+def trim_bare_ping(text):
+    """Lưới chặn: đáp ping trống mà model vẫn dài thì chỉ giữ vế đầu, tối đa 4 từ."""
+    line = ((text or "").strip().splitlines() or [""])[0]
+    line = re.split(r"[,.;!?…]|\s[-–—]\s", line, maxsplit=1)[0].strip() or line.strip()
+    words = line.split()
+    return " ".join(words[:4]) if len(words) > 4 else line
 
 
 async def human_mod_line(message, prompt, done, fallback, rule=None):
@@ -6485,6 +6657,9 @@ async def ai_chat(gid, key, prompt, extra_context="", user_name="", image_blocks
     )
     if not serious and not is_vip_chat and not is_respected:
         chat_rule += lazy_chat_rule(channel_id, gid)
+    short_talk = not code_mode and not help_mode and not is_girlfriend and not is_respected
+    if short_talk:
+        chat_rule += SHORT_TALK_RULE
     # Trí nhớ + xưng hô riêng về người đang nhắn; đuôi hội thoại cũ chỉ đưa khi memory phiên này còn trống.
     person_block = person_context(key[1], include_tail=not memory[key])
     if person_block:
@@ -6498,14 +6673,52 @@ async def ai_chat(gid, key, prompt, extra_context="", user_name="", image_blocks
         about_block = (about_block + "\n" + SHUNNED_NOTE).strip()
     if about_block:
         chat_rule += "\n" + about_block
+    wish = None
     if is_respected:
         chat_rule += "\n\n" + respect_rule(key[1])
+        # Đang nói chuyện rảnh (không phải câu hỏi, không phải lệnh) thì Zun nhân tiện xin thứ nó đang thiếu.
+        idle_chat = (
+            not serious and not extra_context and "?" not in prompt and prompt != BARE_PING_PROMPT
+            and not ADMIN_HINT_RE.search(prompt or "")
+        )
+        guild_obj = bot.get_guild(gid) if idle_chat and isinstance(gid, int) else None
+        wish = zun_wish(guild_obj) if guild_obj is not None else None
+        if wish:
+            global _people_dirty
+            zun_asks.setdefault(str(gid), {})[wish[0]] = int(time.time())
+            _people_dirty = True
+            r_call = RESPECTED[key[1]][1]
+            log.info("Zun xin %s: %s", user_name, wish[0])
+            chat_rule += (
+                f"\n[NHÂN LÚC ĐANG NÓI CHUYỆN RẢNH: Zun {wish[1]}. Lượt này Zun đáp câu của {r_call} thật ngắn cho tự nhiên, rồi mở "
+                f"lời xin {r_call} đúng điều trên: 1 câu ngắn, nhẹ nhàng, lễ phép, bằng lời của mình, nói rõ Zun xin cái gì (phải có "
+                "chữ 'role' hoặc 'quyền') và vì sao theo đúng lý do thật ở trên, không bịa lý do khác, không đọc như thông báo, "
+                "không liệt kê nhiều quyền. Thêm ý không tiện thì thôi cũng không sao. "
+                f"Thấy lúc này không hợp để xin ({r_call} đang bực, đang vội, đang nói chuyện nghiêm túc) thì thôi không xin.]"
+            )
+        else:
+            # Mới xin trong 1 ngày qua: nhớ là mình đã xin gì và vì sao, để bị hỏi lại thì nói đúng lý do thật.
+            recent = [
+                (ts, item) for item, ts in zun_asks.get(str(gid), {}).items() if time.time() - ts < 86400
+            ]
+            if recent:
+                reason = wish_reason(max(recent)[1], bot.get_guild(gid) if isinstance(gid, int) else None)
+                if reason:
+                    r_call = RESPECTED[key[1]][1]
+                    chat_rule += (
+                        f"\n[Gần đây Zun đã mở lời {reason}. Nếu {r_call} hỏi lại vì sao cần / sao phải nâng / sao phải gỡ / để làm gì "
+                        "thì lý do DUY NHẤT được nói là lý do thật vừa ghi, bằng lời của mình, ngắn gọn, lễ phép; cấm bịa lý do "
+                        "khác (vướng mắt, cho đẹp, cho tiện...), không nói quá lên. "
+                        f"{r_call.capitalize()} không nhắc tới thì Zun cũng không tự nhắc lại. {r_call.capitalize()} cho thì cảm ơn, không cho thì thôi.]"
+                    )
+    peace_demand = False                             # đòi làm hoà mà không xin lỗi: Zun phải mở miệng đuổi
     track_grudge = not is_vip_chat and not is_respected and not code_mode and not help_mode
     if track_grudge:  # boss, Nấm và người được tôn trọng thì Zun không bao giờ giận
         chat_rule += "\n\n" + grudge_rule(key[1], user_name)
         if grudge_level(key[1]):
             asked = norm_vn(prompt)
             if PEACE_RE.search(asked) and not APOLOGY_RE.search(asked):
+                peace_demand = True
                 chat_rule += (
                     "\n[Lượt này họ đòi làm hoà / bảo đùa thôi mà KHÔNG có lời xin lỗi: Zun trả lời bằng chữ, "
                     "1 câu cụt đuổi thẳng, không im lặng, không tha.]"
@@ -6548,6 +6761,24 @@ async def ai_chat(gid, key, prompt, extra_context="", user_name="", image_blocks
 
     if track_grudge:
         answer, silent = apply_grudge(key[1], user_name, prompt, answer)
+        if silent and peace_demand:
+            # Model chọn im, nhưng với câu đòi làm hoà không xin lỗi thì Zun phải nói thẳng: hỏi lại 1 lần.
+            try:
+                again = await _claude(
+                    messages + [
+                        {"role": "assistant", "content": "<<giận 3>>"},
+                        {"role": "user", "content": (
+                            "Họ đang đòi làm hoà mà KHÔNG xin lỗi. Lượt này Zun không im: viết đúng 1 câu cụt, từ chối thẳng "
+                            "và đuổi đi, bằng lời của Zun. Chỉ xuất câu đó."
+                        )},
+                    ],
+                    60, 0.8, 0, zai_model=ZAI_CHAT_MODEL,
+                )
+                again = _ANY_TAG_RE.sub("", strip_meta_reasoning(again) or "").strip()
+                if again:
+                    answer, silent = again, False
+            except Exception:
+                pass
         if silent:  # Zun bơ: không gửi gì, nhưng vẫn nhớ là mình đã bơ câu này
             log.info("Zun BƠ %s (giận mức 3), không trả lời: %r", user_name, prompt[:120])
             memory[key].append({"role": "user", "content": prompt[:2000]})
@@ -6621,6 +6852,10 @@ async def ai_chat(gid, key, prompt, extra_context="", user_name="", image_blocks
         casual=not serious and not is_vip_chat and lazy_level(gid) > 0,
         keep_lines=is_girlfriend,
     )
+    if short_talk and not serious and not extra_context:
+        answer = trim_small_talk(answer)             # chuyện phiếm: không để câu dài hai ba vế
+    if is_respected and wish and not re.search(r"quyền|role|vai trò", answer or "", re.IGNORECASE):
+        zun_asks.get(str(gid), {}).pop(wish[0], None)  # lượt này Zun chưa mở lời được: coi như chưa xin, lần rảnh sau xin
     if is_girlfriend and "```" not in answer:
         answer = trim_nam_filler(soften_for_nam(answer), nam_mood(prompt, memory[key]), nam_serious)
         if nam_serious:  # chuyện nghiêm túc: gỡ luôn chữ kéo dài model lỡ viết
@@ -7227,6 +7462,14 @@ async def on_message(message):
             pass
         return
 
+    # quyen: chỉ chủ bot. Zun tự soát quyền của mình trong server này, gửi qua DM (không tốn token).
+    if message.author.id == OWNER_ID and message.guild and re.fullmatch(r"!quy[eề]n", content.strip(), re.IGNORECASE):
+        try:
+            await message.author.send(permission_report(message.guild))
+        except Exception as exc:
+            log.warning("!quyen lỗi (%s)", type(exc).__name__)
+        return
+
     # hocxungho: chỉ chủ bot. Học ngay xưng hô theo cách boss nói với từng người, gửi kết quả qua DM.
     if message.author.id == OWNER_ID and re.fullmatch(r"!hocxungho", content.strip(), re.IGNORECASE):
         try:
@@ -7467,8 +7710,10 @@ async def on_message(message):
             )
         elif stuck:
             role_note = (
-                f"[Zun thấy mình đang bị gắn role trêu \"{', '.join(stuck)}\" mà chưa gỡ được vì role đó nằm trên role của Zun "
-                "hoặc Zun thiếu quyền quản lý role. Zun khó chịu chuyện đó. Trả lời bình thường như đang chat.]"
+                f"[Zun thấy mình đang bị gắn role trêu \"{', '.join(stuck)}\", muốn tự gỡ mà KHÔNG gỡ được. Lý do thật: "
+                f"{_role_stuck_why.get(message.guild.id) or 'thiếu quyền hoặc role đó nằm trên role của Zun'}. Zun khó chịu chuyện đó. "
+                "Trả lời bình thường như đang chat, và nói gọn là muốn gỡ mà chưa gỡ được vì lý do trên, nhờ người có quyền "
+                "(boss / admin) gỡ hộ hoặc kéo role của Zun lên trên role đó. Không nói là đã gỡ.]"
             )
 
     # ---- roast bằng ngôn ngữ tự nhiên: "zun roast @user", "ê zun khịa @user" ----
@@ -7536,7 +7781,11 @@ async def on_message(message):
         if ai_available_for(message.author):
             try:
                 async with message.channel.typing():
-                    answer = await ai_chat(gid, key, BARE_PING_PROMPT, user_name=message.author.display_name)
+                    answer = await ai_chat(
+                        gid, key, BARE_PING_PROMPT, extra_context=BARE_PING_NOTE, user_name=message.author.display_name,
+                    )
+                if answer != SILENT_REPLY:
+                    answer = trim_bare_ping(answer)
                 await send_reply(message, answer)
                 note_person_exchange(message.author, BARE_PING_PROMPT, answer, key)
                 return
