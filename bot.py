@@ -2,6 +2,7 @@ import ast
 import asyncio
 import base64
 import datetime
+import gzip
 import operator
 import io
 import json
@@ -255,8 +256,35 @@ ACCOUNT_CONTEXT_BLOCKLIST = {
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 log = logging.getLogger("zun")
 
+def _members_intent_enabled():
+    """Hỏi Discord xem app đã bật Server Members Intent ở Developer Portal chưa.
+
+    Bật rồi thì dùng (biết ai vào/rời, đếm người theo role); chưa bật mà cứ xin thì bot
+    không đăng nhập được, nên phải hỏi trước. Lỗi mạng thì coi như chưa bật.
+    """
+    if not DISCORD_TOKEN or len(DISCORD_TOKEN) < 30:
+        return False
+    try:
+        import urllib.request
+        request = urllib.request.Request(
+            "https://discord.com/api/v10/applications/@me",
+            headers={
+                "Authorization": f"Bot {DISCORD_TOKEN}",
+                "User-Agent": "DiscordBot (https://github.com/Rapptz/discord.py, 2.0)",
+            },
+        )
+        with urllib.request.urlopen(request, timeout=6) as response:
+            flags = int(json.loads(response.read().decode("utf-8")).get("flags", 0))
+        return bool(flags & ((1 << 14) | (1 << 15)))
+    except Exception:
+        return False
+
+
+MEMBERS_INTENT = _members_intent_enabled()
 intents = discord.Intents.default()
 intents.message_content = True
+intents.members = MEMBERS_INTENT
+log.info("Server Members Intent: %s", "bật" if MEMBERS_INTENT else "chưa bật (không biết ai vào/rời server)")
 bot = commands.Bot(
     command_prefix="?",
     intents=intents,
@@ -585,7 +613,7 @@ def owner_moderation_action(message, prompt):
         return "ban"
     raw_prompt = (prompt or "").lower()
     has_target = any(u != bot.user for u in getattr(message, "mentions", ()) or ())
-    if not has_target or "?" in raw_prompt or MODERATION_QUESTION_RE.search(normalize_chat_text(raw_prompt)):
+    if not has_target or "?" in raw_prompt or MODERATION_QUESTION_RE.search(norm_vn(raw_prompt)):
         return None
     if re.search(r"(?<!\w)(?:mute|timeout)(?!\w)", raw_prompt):
         return "mute"
@@ -956,6 +984,849 @@ async def _update_person_memory(uid, transcript):
 SECRET_LIKE_RE = re.compile(r"[A-Za-z0-9_\-]{24,}|\b\d{9,}\b")
 
 
+# ==================== SỔ GHI SERVER (ghi tự động, 0 token) ====================
+# Mọi tin nhắn + sự kiện trong server được ghi vào RAM: ai, lúc nào, kênh nào, nhắn kiểu gì
+# (reply ai, kèm ảnh/tệp/sticker, bị sửa, bị xoá), ai bị timeout/ban/AutoMod chặn, ai vào/rời.
+# GHI thì không gọi AI. Chỉ khi có người HỎI ("vừa có drama gì", "nãy có chuyện gì") mới lọc
+# đúng đoạn nóng rồi gọi AI 1 lần; hỏi lại khi chưa có tin mới thì trả câu cũ, không gọi AI.
+SERVER_LOG_MAX = max(200, int(os.getenv("SERVER_LOG_MAX", "3000") or 3000))   # số dòng giữ / server
+SERVER_LOG_BACKUP_MAX = 1500          # số dòng / server kèm vào backup DM (qua được redeploy)
+SERVER_LOG_BACKUP_EVERY = 10 * 60     # sổ có dòng mới thì tối đa 10 phút backup 1 lần
+SERVER_LOG_BACKUP_FILENAME = "server_log_backup.json.gz"
+SERVER_LOG_TEXT_CHARS = 220
+RECAP_MAX_LINES = 90                  # trần số dòng sổ ghi đưa cho AI mỗi lần hỏi
+RECAP_LINE_CHARS = 140
+RECAP_BURST_GAP = 5 * 60              # im quá 5 phút thì coi là đoạn hội thoại khác
+RECAP_CACHE_SECONDS = 15 * 60
+VN_TZ = datetime.timezone(datetime.timedelta(hours=7))
+
+server_log = defaultdict(lambda: deque(maxlen=SERVER_LOG_MAX))   # guild id -> các dòng (dict gọn)
+guild_log_off = set()                 # guild id (str) admin đã tắt ghi bằng /soghi
+_log_loaded_ok = False                # đã thử khôi phục từ backup DM -> mới được ghi đè file backup
+_log_last_backup_mark = 0.0
+_log_recent_keys = {}                 # khoá sự kiện -> mốc, chống ghi trùng (audit log + automod cùng báo)
+_recap_cache = {}                     # chữ ký đoạn sổ ghi -> (câu trả lời, mốc)
+_last_recap = {}                      # (channel_id, user_id) -> (mốc, yêu cầu) để hỏi nối "thế ai sai"
+recap_stats = {"ai": 0, "cache": 0, "local": 0}
+
+
+def norm_vn(text):
+    """Bỏ dấu + chữ thường, giữ được chữ đ (normalize_chat_text làm rơi mất đ)."""
+    return normalize_chat_text((text or "").replace("đ", "d").replace("Đ", "d"))
+
+
+def _vn(ts):
+    return datetime.datetime.fromtimestamp(ts, VN_TZ)
+
+
+def _hm(ts):
+    stamp = _vn(ts)
+    if stamp.date() == _vn(time.time()).date():
+        return stamp.strftime("%H:%M")
+    return stamp.strftime("%d/%m %H:%M")
+
+
+def _chan_name(channel):
+    """Tên kênh hay kèm ký tự trang trí (𑁯．♡．chat-chung): chỉ giữ chữ, số, gạch."""
+    raw = unicodedata.normalize("NFKC", getattr(channel, "name", "") or "")
+    cleaned = re.sub(r"[^0-9A-Za-zÀ-ỹ _\-]+", " ", raw)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" -_")
+    return (cleaned or plain_name(raw) or "kênh")[:32]
+
+
+def _log_dedupe(key, window=20):
+    """True nếu sự kiện này vừa được ghi (2 nguồn cùng báo 1 việc)."""
+    now = time.time()
+    if len(_log_recent_keys) > 300:
+        for old in [k for k, ts in _log_recent_keys.items() if now - ts > 120]:
+            _log_recent_keys.pop(old, None)
+    if now - _log_recent_keys.get(key, 0) < window:
+        return True
+    _log_recent_keys[key] = now
+    return False
+
+
+def _log_append(gid, entry):
+    global _game_backup_dirty, _log_last_backup_mark
+    if not gid or str(gid) in guild_log_off:
+        return
+    server_log[gid].append(entry)
+    if _log_loaded_ok and entry["t"] - _log_last_backup_mark > SERVER_LOG_BACKUP_EVERY:
+        _log_last_backup_mark = entry["t"]
+        _game_backup_dirty = True
+
+
+def log_event(guild, text, channel=None, user_id=0, voice=False, key=None):
+    """Ghi 1 sự kiện (timeout, ban, vào/rời, AutoMod...). Không gọi AI."""
+    if guild is None or (key and _log_dedupe(key)):
+        return
+    entry = {"t": int(time.time()), "k": "ev", "x": text[:SERVER_LOG_TEXT_CHARS], "c": 0}
+    if channel is not None:
+        entry["c"] = channel.id
+        entry["cn"] = _chan_name(channel)
+    if user_id:
+        entry["u"] = user_id
+    if voice:
+        entry["v"] = 1
+    _log_append(guild.id, entry)
+
+
+def _log_find(gid, message_id, limit=800):
+    for index, entry in enumerate(reversed(server_log.get(gid, ()))):
+        if entry.get("m") == message_id:
+            return entry
+        if index >= limit:
+            break
+    return None
+
+
+def _attachment_note(message):
+    counts = defaultdict(int)
+    for item in message.attachments:
+        kind = (item.content_type or "").split("/")[0]
+        if getattr(item, "is_voice_message", lambda: False)():
+            counts["tin thoại"] += 1
+        elif kind == "image":
+            counts["ảnh"] += 1
+        elif kind == "video":
+            counts["video"] += 1
+        elif kind == "audio":
+            counts["âm thanh"] += 1
+        else:
+            counts["tệp"] += 1
+    if message.stickers:
+        counts["sticker"] += len(message.stickers)
+    return ", ".join(f"{count} {name}" for name, count in counts.items())
+
+
+_MSG_TYPES_TEXT = {
+    discord.MessageType.default, discord.MessageType.reply,
+    discord.MessageType.chat_input_command, discord.MessageType.context_menu_command,
+}
+
+
+async def _srvlog_on_message(message):
+    guild = message.guild
+    if guild is None or str(guild.id) in guild_log_off:
+        return  # không ghi DM
+    author = message.author
+    if message.type == discord.MessageType.new_member:
+        log_event(guild, f"{plain_name(author.display_name)} vào server", user_id=author.id, key=("join", author.id))
+        return
+    if message.type.name.startswith("premium_guild"):
+        log_event(guild, f"{plain_name(author.display_name)} boost server", user_id=author.id)
+        return
+    if message.type not in _MSG_TYPES_TEXT:
+        return
+    text = re.sub(r"\s+", " ", message.clean_content or "").strip()
+    if not text and message.embeds:
+        embed = message.embeds[0]
+        text = re.sub(r"\s+", " ", f"{embed.title or ''} {embed.description or ''}").strip()
+    entry = {
+        "t": int(message.created_at.timestamp()),
+        "k": "m",
+        "c": message.channel.id,
+        "cn": _chan_name(message.channel),
+        "u": author.id,
+        "n": plain_name(author.display_name),
+        "x": text[:SERVER_LOG_TEXT_CHARS],
+        "m": message.id,
+    }
+    if author.bot:
+        entry["b"] = 1
+        entry["x"] = entry["x"][:120]
+    note = _attachment_note(message)
+    if note:
+        entry["a"] = note
+    if message.reference and message.reference.message_id:
+        resolved = message.reference.resolved
+        if isinstance(resolved, discord.Message):
+            entry["r"] = plain_name(resolved.author.display_name)
+        else:
+            target = _log_find(guild.id, message.reference.message_id)
+            if target and target.get("n"):
+                entry["r"] = target["n"]
+    if not entry["x"] and not note:
+        return
+    _log_append(guild.id, entry)
+
+
+async def _srvlog_on_raw_message_edit(payload):
+    if not payload.guild_id:
+        return
+    new_text = payload.data.get("content") if isinstance(payload.data, dict) else None
+    if not isinstance(new_text, str):
+        return
+    entry = _log_find(payload.guild_id, payload.message_id)
+    new_text = re.sub(r"\s+", " ", new_text).strip()[:SERVER_LOG_TEXT_CHARS]
+    if entry and new_text and new_text != entry.get("x") and not entry.get("b"):
+        entry["e"] = new_text
+
+
+async def _srvlog_on_raw_message_delete(payload):
+    if not payload.guild_id:
+        return
+    entry = _log_find(payload.guild_id, payload.message_id)
+    if entry:
+        entry["d"] = int(time.time())
+
+
+async def _srvlog_on_raw_bulk_message_delete(payload):
+    if not payload.guild_id:
+        return
+    now = int(time.time())
+    ids = set(payload.message_ids)
+    for entry in server_log.get(payload.guild_id, ()):
+        if entry.get("m") in ids:
+            entry["d"] = now
+
+
+async def _srvlog_on_voice_state_update(member, before, after):
+    if member.bot or before.channel == after.channel:
+        return
+    name = plain_name(member.display_name)
+    if before.channel is None:
+        text = f"{name} vào voice {_chan_name(after.channel)}"
+    elif after.channel is None:
+        text = f"{name} rời voice {_chan_name(before.channel)}"
+    else:
+        text = f"{name} chuyển voice {_chan_name(before.channel)} sang {_chan_name(after.channel)}"
+    log_event(member.guild, text, user_id=member.id, voice=True)
+
+
+async def _srvlog_on_member_join(member):
+    log_event(member.guild, f"{plain_name(member.display_name)} vào server", user_id=member.id, key=("join", member.id))
+
+
+async def _srvlog_on_member_remove(member):
+    log_event(member.guild, f"{plain_name(member.display_name)} rời server", user_id=member.id, key=("leave", member.id))
+
+
+async def _srvlog_on_member_ban(guild, user):
+    log_event(guild, f"{plain_name(user.display_name)} bị ban khỏi server", user_id=user.id, key=("ban", user.id))
+
+
+async def _srvlog_on_member_unban(guild, user):
+    log_event(guild, f"{plain_name(user.display_name)} được gỡ ban", user_id=user.id, key=("unban", user.id))
+
+
+async def _srvlog_on_automod_action(execution):
+    guild = execution.guild
+    member = execution.member
+    name = plain_name(member.display_name) if member else f"id {execution.user_id}"
+    kind = getattr(execution.action, "type", None)
+    kind_name = getattr(kind, "name", "")
+    if kind_name == "block_message":
+        word = (execution.matched_keyword or "").strip()
+        text = f"AutoMod của Discord chặn tin của {name}" + (f" (dính từ cấm '{word[:30]}')" if word else "")
+        key = ("automod_block", execution.user_id)
+    elif kind_name == "timeout":
+        text = f"AutoMod của Discord tự timeout {name} vì gõ từ cấm"
+        key = ("automod_timeout", execution.user_id)
+    else:
+        return
+    log_event(guild, text, channel=execution.channel, user_id=execution.user_id, key=key)
+
+
+def _audit_name(guild, target):
+    if target is None:
+        return "?"
+    name = getattr(target, "display_name", None) or getattr(target, "name", None)
+    if name:
+        return plain_name(name)
+    target_id = getattr(target, "id", 0)
+    member = guild.get_member(target_id) or bot.get_user(target_id)
+    return plain_name(member.display_name) if member else f"id {target_id}"
+
+
+async def _srvlog_on_audit_log_entry_create(entry):
+    """Audit log cho biết AI làm việc đó (cần quyền View Audit Log). Không có quyền thì event không tới."""
+    guild = entry.guild
+    actions = discord.AuditLogAction
+    action = entry.action
+    actor = _audit_name(guild, entry.user)
+    target = entry.target
+    tname = _audit_name(guild, target)
+    target_id = getattr(target, "id", 0) or 0
+    channel = None
+    key = None
+    text = ""
+    if action == actions.member_update:
+        until = getattr(entry.after, "timed_out_until", None)
+        had = getattr(entry.before, "timed_out_until", None)
+        if until:
+            text = f"{actor} timeout {tname} tới {_hm(until.timestamp())}"
+        elif had:
+            text = f"{actor} gỡ timeout cho {tname}"
+        elif hasattr(entry.after, "nick"):
+            text = f"{actor} đổi biệt danh của {tname} thành '{entry.after.nick or 'tên gốc'}'"
+    elif action == actions.kick:
+        text = f"{actor} kick {tname} khỏi server"
+    elif action == actions.ban:
+        text, key = f"{actor} ban {tname}", ("ban_by", target_id)
+    elif action == actions.unban:
+        text = f"{actor} gỡ ban cho {tname}"
+    elif action == actions.member_role_update:
+        added = ", ".join(r.name for r in getattr(entry.after, "roles", []) or [])
+        removed = ", ".join(r.name for r in getattr(entry.before, "roles", []) or [])
+        parts = ([f"thêm role {added}"] if added else []) + ([f"gỡ role {removed}"] if removed else [])
+        if parts:
+            text = f"{actor} {' và '.join(parts)} cho {tname}"
+    elif action == actions.message_delete:
+        channel = getattr(entry.extra, "channel", None)
+        text = f"{actor} xoá tin nhắn của {tname}"
+    elif action == actions.message_bulk_delete:
+        text = f"{actor} xoá hàng loạt {getattr(entry.extra, 'count', '?')} tin ở kênh {tname}"
+    elif action == actions.channel_create:
+        text = f"{actor} tạo kênh {tname}"
+    elif action == actions.channel_delete:
+        text = f"{actor} xoá kênh {plain_name(getattr(entry.before, 'name', '') or tname)}"
+    elif action == actions.role_create:
+        text = f"{actor} tạo role {tname}"
+    elif action == actions.role_delete:
+        text = f"{actor} xoá role {plain_name(getattr(entry.before, 'name', '') or tname)}"
+    elif action == actions.bot_add:
+        text = f"{actor} thêm bot {tname} vào server"
+    elif action == getattr(actions, "automod_block_message", None):
+        channel = getattr(entry.extra, "channel", None)
+        text, key = f"AutoMod của Discord chặn tin của {actor}", ("automod_block", getattr(entry.user, "id", 0))
+    elif action == getattr(actions, "automod_timeout_member", None):
+        text = f"AutoMod của Discord tự timeout {actor} vì gõ từ cấm"
+        key = ("automod_timeout", getattr(entry.user, "id", 0))
+        target_id = getattr(entry.user, "id", 0)
+    if not text:
+        return
+    if entry.reason and "AutoMod" not in text:
+        text += f" (lý do: {entry.reason[:80]})"
+    if not isinstance(channel, (discord.abc.GuildChannel, discord.Thread)):
+        channel = None
+    log_event(guild, text, channel=channel, user_id=target_id, key=key)
+
+
+for _event_name, _handler in (
+    ("on_message", _srvlog_on_message),
+    ("on_raw_message_edit", _srvlog_on_raw_message_edit),
+    ("on_raw_message_delete", _srvlog_on_raw_message_delete),
+    ("on_raw_bulk_message_delete", _srvlog_on_raw_bulk_message_delete),
+    ("on_voice_state_update", _srvlog_on_voice_state_update),
+    ("on_member_join", _srvlog_on_member_join),
+    ("on_member_remove", _srvlog_on_member_remove),
+    ("on_member_ban", _srvlog_on_member_ban),
+    ("on_member_unban", _srvlog_on_member_unban),
+    ("on_automod_action", _srvlog_on_automod_action),
+    ("on_audit_log_entry_create", _srvlog_on_audit_log_entry_create),
+):
+    bot.add_listener(_handler, _event_name)
+
+
+# ---- lưu / khôi phục sổ ghi qua tin backup DM ----
+def _server_log_backup_bytes():
+    payload = {
+        "off": sorted(guild_log_off),
+        "logs": {str(gid): list(items)[-SERVER_LOG_BACKUP_MAX:] for gid, items in server_log.items() if items},
+    }
+    return gzip.compress(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+
+def _apply_server_log_backup(raw_bytes):
+    """Ghép sổ ghi cũ từ backup vào TRƯỚC những dòng đã ghi từ lúc bot dậy."""
+    payload = json.loads(gzip.decompress(raw_bytes).decode("utf-8"))
+    if not isinstance(payload, dict):
+        raise ValueError("server log root must be an object")
+    guild_log_off.update(str(item) for item in payload.get("off") or [])
+    restored = 0
+    for gid_text, items in (payload.get("logs") or {}).items():
+        try:
+            gid = int(gid_text)
+        except (TypeError, ValueError):
+            continue
+        current = list(server_log.get(gid, ()))
+        first = current[0]["t"] if current else float("inf")
+        old = [
+            item for item in items
+            if isinstance(item, dict) and isinstance(item.get("t"), int)
+            and isinstance(item.get("x"), str) and item["t"] < first
+        ]
+        server_log[gid] = deque(old + current, maxlen=SERVER_LOG_MAX)
+        restored += len(old)
+    return restored
+
+
+# ---- THÔNG TIN SERVER: lấy thẳng từ Discord, chỉ đưa vào prompt khi câu hỏi liên quan ----
+SERVER_QUESTION_RE = re.compile(
+    r"\b(?:server|sever|sv|kenh|channel|role|vai tro|thanh vien|member|mem|admin|mod|chu server|owner|boost"
+    r"|bao nhieu nguoi|may nguoi|dong nguoi|voice|emoji|moi vao|vua vao|ai vao|ai roi|ai out|vao server"
+    r"|nhan nhieu nhat|chat nhieu nhat|hoat dong|soi noi|nhon nhip|noi quy|nhan lan cuoi|lan cuoi nhan"
+    r"|nhan luc nao|nhan khi nao|onl luc nao|danh muc|bot nao|may con bot|tao (?:ngay|khi|luc) nao)\b"
+)
+
+
+def is_server_question(prompt):
+    return bool(SERVER_QUESTION_RE.search(norm_vn(prompt)))
+
+
+def _can_view(channel, who):
+    try:
+        return channel.permissions_for(who).view_channel
+    except Exception:
+        return False
+
+
+def _visible_checker(guild, member, here):
+    """Kênh nào được đưa vào câu trả lời cho người hỏi.
+
+    Người hỏi phải xem được kênh đó; và nếu đang hỏi ở kênh công khai thì không lôi nội dung
+    kênh riêng tư (kênh admin...) ra giữa chỗ đông người.
+    """
+    cache = {}
+    here_id = getattr(here, "id", 0)
+    here_public = _can_view(here, guild.default_role) if here is not None else True
+
+    def check(channel_id):
+        if not channel_id:
+            return True  # sự kiện cấp server (ban, timeout...)
+        if channel_id not in cache:
+            channel = guild.get_channel_or_thread(channel_id)
+            if channel is None:
+                cache[channel_id] = False
+            elif channel_id == here_id:
+                cache[channel_id] = True
+            elif not isinstance(member, discord.Member) or not _can_view(channel, member):
+                cache[channel_id] = False
+            else:
+                cache[channel_id] = not here_public or _can_view(channel, guild.default_role)
+        return cache[channel_id]
+
+    return check
+
+
+def _member_line(guild, member, entries):
+    parts = [plain_name(member.display_name)]
+    if getattr(member, "joined_at", None):
+        parts.append(f"vào server {member.joined_at.astimezone(VN_TZ).strftime('%d/%m/%Y')}")
+    parts.append(f"tạo acc {member.created_at.astimezone(VN_TZ).strftime('%d/%m/%Y')}")
+    roles = [r.name for r in reversed(getattr(member, "roles", [])[1:])][:5]
+    if roles:
+        parts.append("role: " + ", ".join(roles))
+    until = getattr(member, "timed_out_until", None)
+    if until and until.timestamp() > time.time():
+        parts.append(f"đang bị timeout tới {_hm(until.timestamp())}")
+    last = next((e for e in reversed(entries) if e.get("u") == member.id and e["k"] == "m"), None)
+    if last:
+        parts.append(f"tin gần nhất {_hm(last['t'])} ở #{last.get('cn', '?')}")
+    return "- " + "; ".join(parts)
+
+
+def server_info_block(guild, viewer, here, prompt, mentions=()):
+    """Tóm tắt server + hoạt động từ sổ ghi, 0 token để tạo. Chỉ gọi khi câu hỏi liên quan server."""
+    if guild is None:
+        return ""
+    visible = _visible_checker(guild, viewer, here)
+    now = time.time()
+    plain = norm_vn(prompt)
+    entries = [e for e in server_log.get(guild.id, ()) if visible(e.get("c", 0))]
+    lines = [f"[THÔNG TIN THẬT VỀ SERVER NÀY, lấy trực tiếp từ Discord lúc {_hm(now)} giờ VN]"]
+    owner = guild.owner or bot.get_user(guild.owner_id or 0)
+    head = [f"Tên: {guild.name}", f"tạo ngày {guild.created_at.astimezone(VN_TZ).strftime('%d/%m/%Y')}"]
+    if owner:
+        head.append(f"chủ server: {plain_name(owner.display_name)}")
+    head.append(f"{guild.member_count or '?'} thành viên")
+    if guild.premium_subscription_count:
+        head.append(f"boost cấp {guild.premium_tier} ({guild.premium_subscription_count} boost)")
+    lines.append("; ".join(head))
+
+    groups = defaultdict(list)
+    for channel in guild.channels:
+        if isinstance(channel, discord.CategoryChannel) or not visible(channel.id):
+            continue
+        mark = "🔊" if isinstance(channel, (discord.VoiceChannel, discord.StageChannel)) else "#"
+        groups[plain_name(channel.category.name) if channel.category else "không danh mục"].append(
+            mark + _chan_name(channel)
+        )
+    shown = 0
+    channel_parts = []
+    for category, names in groups.items():
+        if shown >= 60:
+            break
+        channel_parts.append(f"{category}: {', '.join(names[:60 - shown])}")
+        shown += len(names)
+    if channel_parts:
+        lines.append("Kênh (theo danh mục): " + " | ".join(channel_parts))
+
+    roles = [r for r in reversed(guild.roles[1:]) if not r.managed][:30]
+    if roles:
+        if MEMBERS_INTENT:
+            lines.append("Role (cao xuống thấp): " + ", ".join(f"{r.name} ({len(r.members)})" for r in roles))
+        else:
+            lines.append("Role (cao xuống thấp): " + ", ".join(r.name for r in roles))
+    known = list(guild.members)
+    staff = [
+        plain_name(m.display_name) for m in known
+        if not m.bot and (m.guild_permissions.administrator or m.guild_permissions.manage_guild
+                          or m.guild_permissions.moderate_members)
+    ][:12]
+    if staff:
+        note = "" if MEMBERS_INTENT else " (trong số người Zun đã thấy)"
+        lines.append(f"Admin/mod{note}: " + ", ".join(staff))
+    bots = [plain_name(m.display_name) for m in known if m.bot][:15]
+    if bots:
+        lines.append("Bot trong server: " + ", ".join(bots))
+    in_voice = [
+        f"{_chan_name(ch)}: {', '.join(plain_name(m.display_name) for m in ch.members[:8])}"
+        for ch in guild.voice_channels if ch.members and visible(ch.id)
+    ]
+    if in_voice:
+        lines.append("Đang ngồi voice: " + " | ".join(in_voice))
+
+    if entries:
+        day_start = _vn(now).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+        today = [e for e in entries if e["k"] == "m" and not e.get("b") and e["t"] >= day_start]
+        by_channel, by_author = defaultdict(int), defaultdict(int)
+        for e in today:
+            by_channel[e.get("cn", "?")] += 1
+            by_author[e.get("n", "?")] += 1
+        top_channels = sorted(by_channel.items(), key=lambda kv: -kv[1])[:4]
+        top_authors = sorted(by_author.items(), key=lambda kv: -kv[1])[:6]
+        lines.append(
+            f"Sổ ghi của Zun bắt đầu từ {_hm(entries[0]['t'])} (trước đó Zun không biết). "
+            f"Hôm nay: {len(today)} tin của {len(by_author)} người"
+            + (f"; kênh sôi nhất: {', '.join(f'#{n} ({c})' for n, c in top_channels)}" if top_channels else "")
+            + (f"; nhắn nhiều nhất: {', '.join(f'{n} ({c})' for n, c in top_authors)}" if top_authors else "")
+        )
+        want_voice = "voice" in plain
+        events = [e for e in entries if e["k"] == "ev" and (want_voice or not e.get("v"))][-8:]
+        if events:
+            lines.append("Sự kiện gần đây: " + "; ".join(f"{_hm(e['t'])} {e['x']}" for e in events))
+    else:
+        lines.append("Sổ ghi của Zun chưa có dòng nào (Zun vừa khởi động lại).")
+
+    people = [m for m in mentions if isinstance(m, discord.Member) and not m.bot][:3]
+    if isinstance(viewer, discord.Member) and viewer not in people:
+        people.append(viewer)
+    seen_names = {}
+    for e in reversed(entries):
+        if e["k"] == "m" and not e.get("b") and e.get("u") not in seen_names:
+            seen_names[e["u"]] = norm_vn(e.get("n", ""))
+    for user_id, name in seen_names.items():
+        if len(people) >= 5:
+            break
+        if len(name) >= 3 and re.search(rf"\b{re.escape(name)}\b", plain):
+            member = guild.get_member(user_id)
+            if member and member not in people:
+                people.append(member)
+    if people:
+        lines.append("Về từng người:")
+        lines.extend(_member_line(guild, member, entries) for member in people)
+    lines.append(
+        "Trả lời câu hỏi về server CHỈ theo số liệu trên, ngắn gọn, giọng Zun. Cái gì không có ở trên thì nói "
+        "là t không có số liệu / không ghi lại, CẤM bịa tên kênh, role, người hay con số."
+    )
+    return "\n".join(lines)
+
+
+# ---- TÓM TẮT DRAMA / CHUYỆN VỪA XẢY RA ----
+DRAMA_RE = re.compile(
+    r"\b(?:drama|cai nhau|chui nhau|danh nhau|gay nhau|combat|toxic|xich mich|mau thuan|phot|gay su"
+    r"|co bien|bien gi|bien cang|cang thang|lum xum|on ao|war)\b"
+)
+RECAP_RE = re.compile(
+    r"\b(?:co chuyen gi|chuyen gi (?:vua |da |moi )?xay ra|vua xay ra|xay ra (?:chuyen |cai )?gi|co gi (?:hot|moi|vui)"
+    r"|nay gio co gi|nay co gi|bo lo gi|lo mat gi|recap|moi nguoi (?:noi|ban|chat) gi"
+    r"|dang (?:noi|ban|chat) (?:ve )?(?:chuyen |cai )?gi|nay (?:gio )?(?:noi|ban|chat) gi)\b"
+)
+RECAP_SUMMARY_RE = re.compile(r"\b(?:tom tat|ke lai|thuat lai)\b")
+RECAP_CHATTY_RE = re.compile(
+    r"\b(?:drama|chat|kenh|server|nay gio|luc nay|hom nay|hom qua|doan chat|tin nhan|moi nguoi|vua roi|nay)\b"
+)
+RECAP_PERSON_RE = re.compile(r"\b(?:noi|nhan|chat|viet|lam) (?:gi|j)\b")
+RECAP_FOLLOWUP_RE = re.compile(
+    r"\b(?:ke ro|chi tiet|ro hon|ai sai|ai dung|tai sao|vi sao|sao lai|roi sao|the ai|ai bat dau|ai gay|ai khoi|"
+    r"ket qua|cuoi cung|sau do|con gi nua|noi gi|chui gi)\b"
+)
+HEAT_RE = re.compile(
+    r"\b(?:dm|dmm|dcm|dkm|dit|du ma|deo|dell|cac|clm|cmm|oc cho|thang cho|con cho|suc vat|mat day|khon nan|lao|"
+    r"cut|im mom|cam mom|me may|bo may|con di|thang ngu|con ngu|do ngu|ngu nhu|block|report|to cao|kick|mute|"
+    r"xin loi|gay su|ca khia|chui|ghet|doi tra|noi doi|lua dao|scam|phot|mach admin|goi admin|sai roi|vo hoc)\b"
+)
+RECAP_SYSTEM_PROMPT = """Mày là Zun, một đứa trong server Discord, đang kể lại cho bạn nghe chuyện đã xảy ra, dựa trên SỔ GHI CHAT bên dưới (bot ghi tự động, giờ Việt Nam).
+Cách kể: tiếng Việt viết thường kiểu nhắn tin, xưng t gọi m, gọn trong 2-6 dòng ngắn, không tiêu đề, không markdown. Nêu được: ai với ai, ở kênh nào, khoảng mấy giờ, vì chuyện gì, diễn biến chính, kết cục (ai bị timeout / bị xoá tin / bỏ đi / làm hoà / chưa xong). Gọi tên đúng như trong sổ, KHÔNG dùng @.
+Luật:
+- Chỉ kể điều CÓ trong sổ ghi. Không bịa, không thêm mắm muối, không đoán động cơ.
+- Không phán ai đúng ai sai trừ khi được hỏi thẳng; khi đó nói rõ là ý t thôi.
+- Câu chửi thì thuật lại nhẹ ("chửi nhau", "nói nặng lời"), không chép nguyên văn câu tục.
+- Dòng có ★ là sự kiện thật (timeout, ban, xoá tin, AutoMod). "(đã xoá)" là tin bị xoá sau đó. "A→B" là A reply B.
+- Sổ ghi không có cãi vã hay căng thẳng gì thì nói thẳng là không có drama, rồi tóm 1 câu mọi người đang nói chuyện gì.
+- Người hỏi hỏi cụ thể (ai, vì sao, ai bắt đầu, X nói gì) thì trả lời đúng câu đó trước. Không nhắc lại câu hỏi.
+- Sổ ghi có giới hạn thời gian ghi ở dòng đầu; chuyện trước mốc đó thì nói là t không ghi lại."""
+
+
+def _parse_recap_window(plain, mode):
+    """Trả (từ, đến, nhãn, có_nới_rộng_được_không) theo lời người hỏi."""
+    now = time.time()
+    match = re.search(r"\b(\d{1,3})\s*(phut|p|tieng|gio|h|ngay)\b", plain)
+    if match:
+        amount = int(match.group(1))
+        unit_seconds, unit_label = {
+            "phut": (60, "phút"), "p": (60, "phút"), "tieng": (3600, "tiếng"), "gio": (3600, "tiếng"),
+            "h": (3600, "tiếng"), "ngay": (86400, "ngày"),
+        }[match.group(2)]
+        return now - min(amount * unit_seconds, 7 * 86400), now, f"{amount} {unit_label} qua", False
+    day_start = _vn(now).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+    if "hom qua" in plain:
+        return day_start - 86400, day_start, "hôm qua", False
+    if re.search(r"\b(?:hom nay|ca ngay|sang nay|chieu nay|toi nay)\b", plain):
+        return day_start, now, "hôm nay", False
+    if re.search(r"\b(?:vua|moi|nay|luc nay|vua roi)\b", plain):
+        return now - 2 * 3600, now, "2 tiếng qua", True
+    return now - (6 if mode == "drama" else 2) * 3600, now, ("6 tiếng qua" if mode == "drama" else "2 tiếng qua"), True
+
+
+def parse_recap_request(prompt, message, ref=None):
+    """Nhận ra câu hỏi 'vừa có drama gì', 'nãy có chuyện gì', '@X nãy nói gì'. None = không phải."""
+    if message.guild is None or not prompt:
+        return None
+    plain = norm_vn(prompt)
+    words = plain.split()
+    bot_id = bot.user.id if bot.user else 0
+    people = [m for m in message.mentions if m.id != bot_id and not m.bot]
+    mode = None
+    if DRAMA_RE.search(plain):
+        mode = "drama"
+    elif RECAP_RE.search(plain):
+        mode = "recap"
+    elif RECAP_SUMMARY_RE.search(plain):
+        # "tóm tắt bài này giúp t" (kèm tệp / reply 1 tin dài) là việc khác, không phải tóm tắt chat.
+        has_material = bool(message.attachments) or bool(ref and len(ref.content or "") > 200)
+        if not has_material and (RECAP_CHATTY_RE.search(plain) or len(words) <= 6):
+            mode = "recap"
+    elif people and RECAP_PERSON_RE.search(plain):
+        mode = "recap"
+    if mode is None:
+        last = _last_recap.get((message.channel.id, message.author.id))
+        if last and time.time() - last[0] < 600 and len(words) <= 14 and RECAP_FOLLOWUP_RE.search(plain):
+            request = dict(last[1])
+            request["followup"] = True
+            return request
+        return None
+    since, until, label, widen = _parse_recap_window(plain, mode)
+    channels = [c.id for c in message.channel_mentions]
+    if not channels and re.search(r"\b(?:kenh nay|o day|trong nay|cho nay)\b", plain):
+        channels = [message.channel.id]
+    return {
+        "mode": mode, "since": since, "until": until, "label": label, "widen": widen,
+        "channels": channels, "users": [m.id for m in people],
+    }
+
+
+def _line_heat(entry, plain):
+    score = 3 * len(HEAT_RE.findall(plain))
+    if entry.get("r"):
+        score += 1
+    if entry.get("d"):
+        score += 2
+    text = entry.get("x", "")
+    if text.count("!") + text.count("?") >= 3 or (len(text) >= 8 and text.isupper()):
+        score += 1
+    return score
+
+
+def _build_bursts(entries):
+    """Gom các dòng thành từng đoạn hội thoại theo kênh; chấm điểm 'nóng' bằng luật, không gọi AI."""
+    by_channel = defaultdict(list)
+    events = []
+    for entry in entries:
+        if entry["k"] == "ev":
+            if not entry.get("v"):
+                events.append(entry)
+        elif not entry.get("b"):
+            by_channel[entry.get("c", 0)].append(entry)
+    bursts = []
+    for channel_id, items in by_channel.items():
+        chunk = []
+        for entry in items:
+            if chunk and entry["t"] - chunk[-1]["t"] > RECAP_BURST_GAP:
+                bursts.append(chunk)
+                chunk = []
+            chunk.append(entry)
+        if chunk:
+            bursts.append(chunk)
+    scored = []
+    for chunk in bursts:
+        authors = {e.get("u") for e in chunk}
+        heats = [_line_heat(e, norm_vn(e.get("x", ""))) for e in chunk]
+        start, end = chunk[0]["t"], chunk[-1]["t"]
+        near = [
+            e for e in events
+            if start - 120 <= e["t"] <= end + 300 and (not e.get("c") or e["c"] == chunk[0].get("c"))
+        ]
+        signals = sum(1 for h in heats if h >= 3) + sum(1 for e in chunk if e.get("d")) + 2 * len(near)
+        score = len(chunk) * 0.5 * min(len(authors), 4) / 2 + sum(heats) + 8 * len(near)
+        minutes = max(1.0, (end - start) / 60)
+        if len(chunk) / minutes > 6:
+            score += len(chunk) * 0.3
+        if len(authors) < 2:
+            score *= 0.2
+        scored.append({
+            "items": chunk, "heats": heats, "events": near, "score": score, "signals": signals,
+            "authors": len(authors), "start": start, "end": end,
+        })
+    return scored, events
+
+
+def _render_burst(burst, cap):
+    items, heats = burst["items"], burst["heats"]
+    keep = set(range(len(items)))
+    if len(items) > cap:
+        head, tail = (8, 12) if cap >= 24 else (cap // 2, cap - cap // 2)
+        middle = sorted(range(head, len(items) - tail), key=lambda i: -heats[i])[:max(0, cap - head - tail)]
+        keep = set(range(head)) | set(range(len(items) - tail, len(items))) | set(middle)
+    rows = []
+    skipped = 0
+    for index, entry in enumerate(items):
+        if index not in keep:
+            skipped += 1
+            continue
+        if skipped:
+            rows.append((entry["t"] - 1, f"  …(bỏ {skipped} tin ít liên quan)"))
+            skipped = 0
+        who = entry.get("n", "?") + (f"→{entry['r']}" if entry.get("r") else "")
+        text = entry.get("x", "")[:RECAP_LINE_CHARS]
+        if entry.get("a"):
+            text = f"[{entry['a']}] {text}".strip()
+        if entry.get("e"):
+            text += f" (sửa thành: {entry['e'][:60]})"
+        if entry.get("d"):
+            text += " (đã xoá)"
+        rows.append((entry["t"], f"{_vn(entry['t']).strftime('%H:%M')} {who}: {text}"))
+    for event in burst["events"]:
+        rows.append((event["t"], f"{_vn(event['t']).strftime('%H:%M')} ★ {event['x']}"))
+    rows.sort(key=lambda row: row[0])
+    first = items[0]
+    header = (
+        f"#{first.get('cn', '?')} {_hm(burst['start'])}–{_vn(burst['end']).strftime('%H:%M')} "
+        f"({burst['authors']} người, {len(items)} tin)"
+    )
+    return [header] + [row[1] for row in rows]
+
+
+def select_recap_lines(guild, viewer, here, request, skip_message_id=0):
+    """Chọn đúng đoạn sổ ghi cần cho câu hỏi. Trả (dòng, thống kê). Không gọi AI."""
+    visible = _visible_checker(guild, viewer, here)
+    all_entries = list(server_log.get(guild.id, ()))
+    since, until = request["since"], request["until"]
+
+    def pick(start):
+        out = []
+        for entry in all_entries:
+            if not (start <= entry["t"] <= until) or entry.get("m") == skip_message_id:
+                continue
+            if not visible(entry.get("c", 0)):
+                continue
+            if request["channels"] and entry.get("c") and entry["c"] not in request["channels"]:
+                continue
+            out.append(entry)
+        return out
+
+    entries = pick(since)
+    bursts, events = _build_bursts(entries)
+    lively = [b for b in bursts if b["authors"] >= 2 and len(b["items"]) >= 4]
+    if request.get("widen") and not lively and not events:
+        entries = pick(until - 24 * 3600)   # nãy giờ im thì nhìn rộng ra cả ngày
+        bursts, events = _build_bursts(entries)
+        lively = [b for b in bursts if b["authors"] >= 2 and len(b["items"]) >= 4]
+    if request["users"]:
+        wanted = set(request["users"])
+        bursts = [b for b in bursts if any(e.get("u") in wanted for e in b["items"])]
+        events = [e for e in events if e.get("u") in wanted]
+        lively = bursts
+    stats = {
+        "entries": len(entries), "bursts": len(bursts), "lively": len(lively), "events": len(events),
+        "first": all_entries[0]["t"] if all_entries else 0,
+        "hot": max((b["signals"] for b in bursts), default=0),
+    }
+    if request["mode"] == "drama" and not request["users"]:
+        ranked = sorted(lively or bursts, key=lambda b: -b["score"])
+        heated = [b for b in ranked if b["signals"] > 0]
+        if heated:
+            ranked = heated   # đã có đoạn nóng thì khỏi gửi kèm chuyện phiếm, đỡ tốn token
+        per_cap = 45
+    else:
+        ranked = sorted(lively or bursts, key=lambda b: -b["end"])
+        per_cap = 35
+    chosen, budget = [], RECAP_MAX_LINES
+    for burst in ranked:
+        if budget < 6:
+            break
+        rows = _render_burst(burst, min(per_cap, budget - 1))
+        chosen.append((burst["start"], rows))
+        budget -= len(rows)
+    chosen.sort(key=lambda item: item[0])
+    lines = [row for _, rows in chosen for row in rows]
+    used = {id(e) for b in ranked[:len(chosen)] for e in b["events"]}
+    loose = [e for e in events if id(e) not in used][-8:]
+    if loose:
+        lines.append("Sự kiện khác trong khoảng này:")
+        lines.extend(f"{_hm(e['t'])} ★ {e['x']}" for e in loose)
+    return lines, stats
+
+
+async def answer_recap(message, prompt, request):
+    """Trả lời câu hỏi drama/tóm tắt. Yên ắng hoặc hỏi lặp thì không gọi AI."""
+    guild = message.guild
+    if str(guild.id) in guild_log_off:
+        recap_stats["local"] += 1
+        return "server này tắt sổ ghi r nên t không theo dõi, admin bật lại bằng /soghi"
+    lines, stats = select_recap_lines(guild, message.author, message.channel, request, message.id)
+    _last_recap[(message.channel.id, message.author.id)] = (time.time(), {k: v for k, v in request.items() if k != "followup"})
+    if not stats["first"]:
+        recap_stats["local"] += 1
+        return "t vừa dậy xong, sổ ghi chưa có gì, nãy giờ có gì t chịu"
+    since_note = f"sổ ghi của t bắt đầu từ {_hm(stats['first'])}"
+    if not lines or (not stats["lively"] and not stats["events"] and not request["users"]):
+        recap_stats["local"] += 1
+        if request["users"]:
+            return f"{request['label']} t không thấy người đó nhắn gì ở chỗ t xem được"
+        if stats["first"] > request["since"] + 600:
+            return f"{request['label']} t không thấy gì đáng kể, mà {since_note} nên trước đó t không biết"
+        return f"{request['label']} yên ắng, chả có drama hay chuyện gì đáng kể"
+    signature = hash((request["mode"], tuple(request["users"]), "\n".join(lines), prompt if request.get("followup") else ""))
+    cached = _recap_cache.get(signature)
+    if cached and time.time() - cached[1] < RECAP_CACHE_SECONDS:
+        recap_stats["cache"] += 1
+        return cached[0]
+    if request["mode"] == "drama":
+        ask = "Người hỏi muốn biết có DRAMA / cãi vã / căng thẳng gì. Kể lại đúng vụ đó; không có thì nói không có."
+    elif request["users"]:
+        ask = "Người hỏi muốn biết (những) người được nhắc đã nói / làm gì. Chỉ kể phần của họ."
+    else:
+        ask = "Người hỏi muốn biết nãy giờ mọi người nói chuyện gì, có gì đáng chú ý. Tóm gọn theo từng chuyện."
+    system = RECAP_SYSTEM_PROMPT
+    address = addressing_rule(message.author.id)
+    if address and message.author.id != GIRLFRIEND_ID:
+        system += "\n" + address
+    user_text = (
+        f"Câu hỏi của {plain_name(message.author.display_name)}: {prompt[:300]}\n{ask}\n\n"
+        f"[SỔ GHI CHAT, {request['label']}; {since_note}]\n" + "\n".join(lines)
+    )
+    raw = await _claude(
+        [{"role": "system", "content": system}, {"role": "user", "content": user_text}],
+        max_tokens=500, temperature=0.4,
+    )
+    answer = strip_meta_reasoning(raw or "").strip()
+    answer = re.sub(r"<@!?\d+>|@(?=everyone|here)", "", answer)[:1500].strip()
+    if not answer:
+        raise ValueError("empty recap")
+    recap_stats["ai"] += 1
+    if len(_recap_cache) > 60:
+        _recap_cache.clear()
+    _recap_cache[signature] = (answer, time.time())
+    log.info(
+        "Recap %s cho %s: %s dòng sổ ghi (~%s ký tự) từ %s tin trong khoảng hỏi",
+        request["mode"], message.author, len(lines), len(user_text), stats["entries"],
+    )
+    return answer
+
+
 # ==================== LƯỜI NHƯ NGƯỜI THẬT ====================
 # Người thật không rep mọi tin: "kkk" thì thả emoji, bị réo dồn thì rep thưa dần, câu nào cũng ngắn.
 # LAZY_LEVEL: 0 = tắt (rep hết), 1 = lười vừa (mặc định), 2 = lười nặng. Chủ bot đổi bằng /luoi.
@@ -1236,7 +2107,9 @@ def _build_backup_files():
             io.BytesIO(json.dumps(_people_payload(), ensure_ascii=False).encode("utf-8")),
             filename=PEOPLE_BACKUP_FILENAME,
         ),
-    ] if _people_loaded_ok else [])
+    ] if _people_loaded_ok else []) + ([
+        discord.File(io.BytesIO(_server_log_backup_bytes()), filename=SERVER_LOG_BACKUP_FILENAME),
+    ] if _log_loaded_ok else [])
 
 
 async def _find_backup_message(dm):
@@ -1268,8 +2141,10 @@ async def send_game_backup():
         if _backup_message is not None:
             try:
                 # Trí nhớ CHƯA khôi phục được thì giữ nguyên file trí nhớ cũ trong backup, không đè.
-                keep = [] if _people_loaded_ok else [
-                    a for a in _backup_message.attachments if a.filename == PEOPLE_BACKUP_FILENAME
+                keep = [
+                    a for a in _backup_message.attachments
+                    if (a.filename == PEOPLE_BACKUP_FILENAME and not _people_loaded_ok)
+                    or (a.filename == SERVER_LOG_BACKUP_FILENAME and not _log_loaded_ok)
                 ]
                 await _backup_message.edit(content=content, attachments=_build_backup_files() + keep)
                 _game_backup_dirty = False
@@ -1291,8 +2166,9 @@ async def game_backup_loop():
 
 async def restore_game_backup_from_dm():
     """Sau redeploy file local trống thì kéo backup từ tin DM về, tự động hết."""
-    global game_profiles, unknown_word_phrases, _backup_message, _people_loaded_ok
+    global game_profiles, unknown_word_phrases, _backup_message, _people_loaded_ok, _log_loaded_ok
     need_people = not _people_loaded_ok
+    need_log = not _log_loaded_ok
     need_profiles = not game_profiles
     need_unknown = not unknown_word_phrases
     local_sessions = _load_local_session_data()
@@ -1303,6 +2179,7 @@ async def restore_game_backup_from_dm():
     if (
         not need_profiles and not need_unknown and not need_sessions
         and not need_learned and not need_feedback and not need_stats and not need_people
+        and not need_log
     ):
         return
     try:
@@ -1311,8 +2188,20 @@ async def restore_game_backup_from_dm():
         message = await _find_backup_message(dm)
         if message is None:
             _people_loaded_ok = True  # chưa từng có backup -> không có gì để mất
+            _log_loaded_ok = True
             return
         _backup_message = message
+        if need_log:
+            log_att = next((a for a in message.attachments if a.filename == SERVER_LOG_BACKUP_FILENAME), None)
+            if log_att is None:
+                _log_loaded_ok = True  # backup đời cũ chưa có sổ ghi
+            else:
+                try:
+                    restored_lines = _apply_server_log_backup(await log_att.read())
+                    _log_loaded_ok = True
+                    log.info("Đã khôi phục %s dòng sổ ghi server từ backup DM", restored_lines)
+                except (ValueError, OSError, EOFError, json.JSONDecodeError, discord.HTTPException) as exc:
+                    log.warning("Backup sổ ghi trong DM lỗi, giữ nguyên bản cũ: %s", exc)
         if need_people:
             people_att = next((a for a in message.attachments if a.filename == PEOPLE_BACKUP_FILENAME), None)
             if people_att is None:
@@ -4271,7 +5160,7 @@ async def _claude(messages, max_tokens=CHAT_MAX_TOKENS, temperature=0.85, thinki
 _CJK_RE = re.compile(r"[⺀-鿿぀-ヿ가-힯豈-﫿]")
 
 
-async def ai_chat(gid, key, prompt, extra_context="", user_name="", image_blocks=None, force_thinking=False, about_ids=()):
+async def ai_chat(gid, key, prompt, extra_context="", user_name="", image_blocks=None, force_thinking=False, about_ids=(), server_block=""):
     """Chat có memory theo (channel, user)."""
     channel_id = key[0]
     is_girlfriend = key[1] == GIRLFRIEND_ID
@@ -4376,7 +5265,9 @@ async def ai_chat(gid, key, prompt, extra_context="", user_name="", image_blocks
             "Bị hỏi dồn ('đang hỏi', 'thế ai') thì nhắc lại đúng điều Zun vừa trả lời ở lượt trước cho rõ hơn "
             "(ảnh ở lượt trước vẫn là bằng chứng, dù lượt này không gửi lại ảnh), không lảng, không đổi ý.]"
         )
-    serious = code_mode or help_mode or factual or bool(image_blocks) or bool(
+    if server_block:
+        chat_rule += "\n\n" + server_block
+    serious = code_mode or help_mode or factual or bool(image_blocks) or bool(server_block) or bool(
         extra_context and "[Nội dung file" in extra_context
     )
     if not serious and not is_vip_chat:
@@ -5340,6 +6231,28 @@ async def on_message(message):
                 await send_reply(message, claude_discord_error(exc))
         return
 
+    # Hỏi "vừa có drama gì", "nãy có chuyện gì": lọc sổ ghi rồi tóm tắt (tối đa 1 lượt AI, yên ắng thì 0).
+    recap_request = parse_recap_request(prompt, message, ref)
+    if recap_request:
+        if not ai_available_for(message.author):
+            return
+        if on_cooldown(message.author.id, message.channel.id):
+            await message.add_reaction("⏳")
+            return
+        async with message.channel.typing():
+            try:
+                answer = await answer_recap(message, prompt, recap_request)
+            except AllKeysExhaustedError:
+                return
+            except Exception as exc:
+                log.error("Recap lỗi (%s)", type(exc).__name__)
+                await send_reply(message, claude_discord_error(exc))
+                return
+        await send_reply_chunks(message, answer)
+        memory[key].append({"role": "user", "content": prompt[:MAX_PROMPT_CHARS]})
+        memory[key].append({"role": "assistant", "content": answer})
+        return
+
     # Intent chắc nghĩa trả lời tại chỗ, không gọi AI và không lệch chủ đề.
     quick_choices = quick_reply_choices(prompt)
     if quick_choices:
@@ -5358,7 +6271,7 @@ async def on_message(message):
     serious_message = bool(
         image_blocks or message.attachments or is_code_request(prompt)
         or is_help_or_command_question(prompt) or is_factual_question(prompt)
-        or len(prompt) > 220
+        or len(prompt) > 220 or (message.guild is not None and is_server_question(prompt))
     )
     decision = lazy_decision(message, prompt, gid, serious_message)
     if decision:
@@ -5425,6 +6338,11 @@ async def on_message(message):
     if ref and bot.user and ref.author.id != bot.user.id and not ref.author.bot:
         about_ids.append(ref.author.id)
 
+    # Hỏi về server (kênh, role, ai nhắn nhiều, ai vừa vào...): đưa số liệu thật vào, không thì thôi.
+    server_block = ""
+    if message.guild is not None and is_server_question(prompt):
+        server_block = server_info_block(message.guild, message.author, message.channel, prompt, message.mentions)
+
     log.info(f"AI call: {message.author} in #{message.channel}: {prompt[:60]!r}")
     async with message.channel.typing():
         # TRỢ LÝ ADMIN chạy SONG SONG với chat cho nhanh: có hành động thì làm hành động
@@ -5443,6 +6361,7 @@ async def on_message(message):
             image_blocks=image_blocks,
             force_thinking=gid in thinking_guilds,
             about_ids=about_ids,
+            server_block=server_block,
         ))
         actions, to_bot = [], True
         if admin_task is not None:
@@ -6002,7 +6921,12 @@ async def slash_ask(interaction: discord.Interaction, prompt: str):
     key = (interaction.channel_id, interaction.user.id)
     log.info(f"/ask by {interaction.user}: {prompt[:60]!r}")
     try:
-        answer = await ai_chat(gid, key, prompt[:MAX_PROMPT_CHARS], user_name=interaction.user.display_name)
+        server_block = ""
+        if interaction.guild is not None and is_server_question(prompt):
+            server_block = server_info_block(interaction.guild, interaction.user, interaction.channel, prompt)
+        answer = await ai_chat(
+            gid, key, prompt[:MAX_PROMPT_CHARS], user_name=interaction.user.display_name, server_block=server_block,
+        )
         note_person_exchange(interaction.user, prompt[:MAX_PROMPT_CHARS], answer, key)
         for part in split_chunks(answer):
             await interaction.followup.send(part)
@@ -6127,6 +7051,41 @@ async def slash_xungho(interaction: discord.Interaction, goi: str = "", xung: st
         return
     await interaction.response.send_message(
         f"ok, với {record['name']} thì Zun xưng `{xung or 't'}`, gọi `{goi or 'm'}`", ephemeral=True
+    )
+
+
+@bot.tree.command(name="soghi", description="Sổ ghi server của Zun: xem trạng thái, bật/tắt (chỉ chủ bot/admin)")
+@app_commands.describe(che_do="Để trống = chỉ xem trạng thái")
+@app_commands.choices(che_do=[
+    app_commands.Choice(name="bật ghi", value="on"),
+    app_commands.Choice(name="tắt ghi và xoá sổ của server này", value="off"),
+])
+async def slash_soghi(interaction: discord.Interaction, che_do: app_commands.Choice[str] = None):
+    global _game_backup_dirty
+    if interaction.guild is None:
+        await interaction.response.send_message("lệnh này dùng trong server", ephemeral=True)
+        return
+    if not is_owner_or_admin(interaction.user):
+        await deny_interaction(interaction)
+        return
+    gid = interaction.guild.id
+    if che_do is not None:
+        if che_do.value == "off":
+            guild_log_off.add(str(gid))
+            server_log.pop(gid, None)
+        else:
+            guild_log_off.discard(str(gid))
+        _game_backup_dirty = True
+    items = server_log.get(gid, ())
+    messages = sum(1 for e in items if e["k"] == "m")
+    state = "TẮT" if str(gid) in guild_log_off else "đang bật"
+    since = f"từ {_hm(items[0]['t'])}" if items else "chưa có dòng nào"
+    await interaction.response.send_message(
+        f"sổ ghi: **{state}** • {messages} tin + {len(items) - messages} sự kiện, {since} (giữ tối đa {SERVER_LOG_MAX} dòng)\n"
+        f"ghi thì không tốn token; hỏi tóm tắt: {recap_stats['ai']} lần gọi AI, {recap_stats['cache']} lần dùng lại câu cũ, "
+        f"{recap_stats['local']} lần tự trả lời\n"
+        f"biết ai vào/rời server: {'có' if MEMBERS_INTENT else 'chưa (cần bật Server Members Intent)'}",
+        ephemeral=True,
     )
 
 
@@ -6433,6 +7392,8 @@ def build_help_text():
         "`/xungho` đặt cách Zun xưng hô với m\n"
         "`/reset` cho Zun quên chuyện ở kênh này hoặc quên hẳn m\n"
         "`/luoi` chỉnh độ lười của Zun, admin\n"
+        "`/soghi` sổ ghi server (xem, bật/tắt), admin\n"
+        "hỏi `zun vừa có drama gì`, `zun nãy có chuyện gì`, `zun hôm nay ai nhắn nhiều nhất` là t kể\n"
         "`/status` trạng thái admin\n"
         "`/helpzun` xem hướng dẫn\n"
         "`/commands` xem hướng dẫn\n\n"
