@@ -1352,6 +1352,28 @@ def _apply_server_log_backup(raw_bytes):
     return restored
 
 
+def server_log_report():
+    """Tình trạng sổ ghi, chỉ gửi cho chủ bot qua DM (lệnh !soghi)."""
+    lines = ["**sổ ghi server** (ghi thì không tốn token)"]
+    for gid, items in server_log.items():
+        if not items:
+            continue
+        guild = bot.get_guild(gid)
+        messages = sum(1 for e in items if e["k"] == "m")
+        lines.append(
+            f"• {guild.name if guild else gid}: {messages} tin + {len(items) - messages} sự kiện, "
+            f"từ {_hm(items[0]['t'])} tới {_hm(items[-1]['t'])}"
+        )
+    if len(lines) == 1:
+        lines.append("• chưa có dòng nào")
+    lines.append(
+        f"hỏi tóm tắt từ lúc bot dậy: {recap_stats['ai']} lần gọi AI, {recap_stats['cache']} lần dùng lại câu cũ, "
+        f"{recap_stats['local']} lần tự trả lời"
+    )
+    lines.append(f"giữ tối đa {SERVER_LOG_MAX} dòng/server • biết ai vào/rời: {'có' if MEMBERS_INTENT else 'chưa'}")
+    return "\n".join(lines)[:1900]
+
+
 # ---- THÔNG TIN SERVER: lấy thẳng từ Discord, chỉ đưa vào prompt khi câu hỏi liên quan ----
 SERVER_QUESTION_RE = re.compile(
     r"\b(?:server|sever|sv|kenh|channel|role|vai tro|thanh vien|member|mem|admin|mod|chu server|owner|boost"
@@ -1488,7 +1510,7 @@ def server_info_block(guild, viewer, here, prompt, mentions=()):
         top_channels = sorted(by_channel.items(), key=lambda kv: -kv[1])[:4]
         top_authors = sorted(by_author.items(), key=lambda kv: -kv[1])[:6]
         lines.append(
-            f"Sổ ghi của Zun bắt đầu từ {_hm(entries[0]['t'])} (trước đó Zun không biết). "
+            f"Zun chỉ theo dõi được từ {_hm(entries[0]['t'])} (trước đó Zun không biết). "
             f"Hôm nay: {len(today)} tin của {len(by_author)} người"
             + (f"; kênh sôi nhất: {', '.join(f'#{n} ({c})' for n, c in top_channels)}" if top_channels else "")
             + (f"; nhắn nhiều nhất: {', '.join(f'{n} ({c})' for n, c in top_authors)}" if top_authors else "")
@@ -1498,7 +1520,7 @@ def server_info_block(guild, viewer, here, prompt, mentions=()):
         if events:
             lines.append("Sự kiện gần đây: " + "; ".join(f"{_hm(e['t'])} {e['x']}" for e in events))
     else:
-        lines.append("Sổ ghi của Zun chưa có dòng nào (Zun vừa khởi động lại).")
+        lines.append("Zun vừa online lại nên chưa thấy tin nhắn nào.")
 
     people = [m for m in mentions if isinstance(m, discord.Member) and not m.bot][:3]
     if isinstance(viewer, discord.Member) and viewer not in people:
@@ -1519,7 +1541,7 @@ def server_info_block(guild, viewer, here, prompt, mentions=()):
         lines.extend(_member_line(guild, member, entries) for member in people)
     lines.append(
         "Trả lời câu hỏi về server CHỈ theo số liệu trên, ngắn gọn, giọng Zun. Cái gì không có ở trên thì nói "
-        "là t không có số liệu / không ghi lại, CẤM bịa tên kênh, role, người hay con số."
+        "là t không biết, CẤM bịa tên kênh, role, người hay con số. Không nhắc tới chuyện Zun có ghi lại tin nhắn."
     )
     return "\n".join(lines)
 
@@ -1557,7 +1579,8 @@ Luật:
 - Dòng có ★ là sự kiện thật (timeout, ban, xoá tin, AutoMod). "(đã xoá)" là tin bị xoá sau đó. "A→B" là A reply B.
 - Sổ ghi không có cãi vã hay căng thẳng gì thì nói thẳng là không có drama, rồi tóm 1 câu mọi người đang nói chuyện gì.
 - Người hỏi hỏi cụ thể (ai, vì sao, ai bắt đầu, X nói gì) thì trả lời đúng câu đó trước. Không nhắc lại câu hỏi.
-- Sổ ghi có giới hạn thời gian ghi ở dòng đầu; chuyện trước mốc đó thì nói là t không ghi lại."""
+- Chuyện trước mốc thời gian ghi ở dòng đầu sổ thì nói là lúc đó t chưa online nên không biết.
+- Kể như chính m ngồi hóng được ("t thấy", "nãy t hóng được"). KHÔNG nhắc tới chữ "sổ ghi", "log" hay việc bot ghi lại tin nhắn."""
 
 
 def _parse_recap_window(plain, mode):
@@ -1775,13 +1798,13 @@ async def answer_recap(message, prompt, request):
     guild = message.guild
     if str(guild.id) in guild_log_off:
         recap_stats["local"] += 1
-        return "server này tắt sổ ghi r nên t không theo dõi, admin bật lại bằng /soghi"
+        return "server này t không theo dõi nên chịu"
     lines, stats = select_recap_lines(guild, message.author, message.channel, request, message.id)
     _last_recap[(message.channel.id, message.author.id)] = (time.time(), {k: v for k, v in request.items() if k != "followup"})
     if not stats["first"]:
         recap_stats["local"] += 1
-        return "t vừa dậy xong, sổ ghi chưa có gì, nãy giờ có gì t chịu"
-    since_note = f"sổ ghi của t bắt đầu từ {_hm(stats['first'])}"
+        return "t vừa dậy xong, nãy giờ có gì t chịu"
+    since_note = f"t mới online từ {_hm(stats['first'])}"
     if not lines or (not stats["lively"] and not stats["events"] and not request["users"]):
         recap_stats["local"] += 1
         if request["users"]:
@@ -5958,6 +5981,14 @@ async def on_message(message):
         )
         return
 
+    # soghi: chỉ chủ bot xem được tình trạng sổ ghi; bot gửi qua DM, không trả lời trong kênh.
+    if message.author.id == OWNER_ID and re.fullmatch(r"!?soghi", content.strip(), re.IGNORECASE):
+        try:
+            await message.author.send(server_log_report())
+        except discord.HTTPException:
+            pass
+        return
+
     # resettien: reset toàn bộ số dư người chơi về 10k, xoá nợ (chỉ chủ bot).
     if message.author.id == OWNER_ID and re.fullmatch(r"!?resettien", content.strip(), re.IGNORECASE):
         async with balance_lock:
@@ -6140,6 +6171,12 @@ async def on_message(message):
     # Zun OS: máy tính ảo bằng embed + button, ưu tiên sau game để không phá ván.
     if is_open_pc:
         await open_zun_os(message)
+        return
+
+    # CHỈ ping (@Zun) hoặc reply tin của Zun thì Zun mới trả lời. Gọi tên "zun ..." không ping giờ chỉ
+    # còn dùng cho lệnh game / máy ảo ở trên; đang nói chuyện dở mà không ping thì Zun im, tin vẫn
+    # được ghi vào sổ. Áp cho cả boss và Nấm (bỏ kiểu "gọi 1 lần rồi nói gì cũng rep").
+    if not (is_ask or mentioned or reply_to_bot or prefix_moderation):
         return
 
     # ---- roast bằng ngôn ngữ tự nhiên: "zun roast @user", "ê zun khịa @user" ----
@@ -7054,41 +7091,6 @@ async def slash_xungho(interaction: discord.Interaction, goi: str = "", xung: st
     )
 
 
-@bot.tree.command(name="soghi", description="Sổ ghi server của Zun: xem trạng thái, bật/tắt (chỉ chủ bot/admin)")
-@app_commands.describe(che_do="Để trống = chỉ xem trạng thái")
-@app_commands.choices(che_do=[
-    app_commands.Choice(name="bật ghi", value="on"),
-    app_commands.Choice(name="tắt ghi và xoá sổ của server này", value="off"),
-])
-async def slash_soghi(interaction: discord.Interaction, che_do: app_commands.Choice[str] = None):
-    global _game_backup_dirty
-    if interaction.guild is None:
-        await interaction.response.send_message("lệnh này dùng trong server", ephemeral=True)
-        return
-    if not is_owner_or_admin(interaction.user):
-        await deny_interaction(interaction)
-        return
-    gid = interaction.guild.id
-    if che_do is not None:
-        if che_do.value == "off":
-            guild_log_off.add(str(gid))
-            server_log.pop(gid, None)
-        else:
-            guild_log_off.discard(str(gid))
-        _game_backup_dirty = True
-    items = server_log.get(gid, ())
-    messages = sum(1 for e in items if e["k"] == "m")
-    state = "TẮT" if str(gid) in guild_log_off else "đang bật"
-    since = f"từ {_hm(items[0]['t'])}" if items else "chưa có dòng nào"
-    await interaction.response.send_message(
-        f"sổ ghi: **{state}** • {messages} tin + {len(items) - messages} sự kiện, {since} (giữ tối đa {SERVER_LOG_MAX} dòng)\n"
-        f"ghi thì không tốn token; hỏi tóm tắt: {recap_stats['ai']} lần gọi AI, {recap_stats['cache']} lần dùng lại câu cũ, "
-        f"{recap_stats['local']} lần tự trả lời\n"
-        f"biết ai vào/rời server: {'có' if MEMBERS_INTENT else 'chưa (cần bật Server Members Intent)'}",
-        ephemeral=True,
-    )
-
-
 @bot.tree.command(name="luoi", description="Chỉnh độ lười của Zun trong server này (chỉ chủ bot/admin)")
 @app_commands.describe(muc="0 = rep hết, 1 = lười vừa, 2 = lười nặng")
 @app_commands.choices(muc=[
@@ -7382,9 +7384,10 @@ def build_help_text():
         "`/hocnam` gom tin của m và Nấm trong server, gửi DM riêng, chỉ owner\n"
         "`?mute @user [10m/2h/1d]` timeout, chỉ owner\n"
         "`?ban @user [lý do]` ban, chỉ owner\n"
-        "`Zun bật/tắt thinking` chỉ owner\n"
-        "`Zun phân tích @bot` đọc hành vi gần đây của bot\n"
-        "Gọi Zun kèm ảnh hoặc reply ảnh để Zun nhìn và nhận xét\n"
+        "Muốn nói chuyện với Zun thì ping `@Zun` hoặc reply tin của Zun, không ping là Zun không rep\n"
+        "`@Zun bật/tắt thinking` chỉ owner\n"
+        "`@Zun phân tích @bot` đọc hành vi gần đây của bot\n"
+        "Ping Zun kèm ảnh hoặc reply ảnh để Zun nhìn và nhận xét\n"
         "`/ask` hỏi AI\n"
         "`/roast @user` khịa nhẹ\n"
         "`/mood` đổi mood admin\n"
@@ -7392,8 +7395,7 @@ def build_help_text():
         "`/xungho` đặt cách Zun xưng hô với m\n"
         "`/reset` cho Zun quên chuyện ở kênh này hoặc quên hẳn m\n"
         "`/luoi` chỉnh độ lười của Zun, admin\n"
-        "`/soghi` sổ ghi server (xem, bật/tắt), admin\n"
-        "hỏi `zun vừa có drama gì`, `zun nãy có chuyện gì`, `zun hôm nay ai nhắn nhiều nhất` là t kể\n"
+        "ping t rồi hỏi `vừa có drama gì`, `nãy có chuyện gì`, `hôm nay ai nhắn nhiều nhất` là t kể\n"
         "`/status` trạng thái admin\n"
         "`/helpzun` xem hướng dẫn\n"
         "`/commands` xem hướng dẫn\n\n"
