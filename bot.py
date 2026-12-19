@@ -2376,8 +2376,12 @@ court_stats = {"strong": 0, "plain": 0, "cache": 0}
 
 _COURT_STRONG_RE = re.compile(
     r"\b(?:phan xu|phan giai|phan quyet|phan xet|xu an|xu kien|mo toa|toa an|ra toa|len toa|mo phien toa"
+    r"|khang cao|khang an|phuc tham|xu lai|phan lai|xet lai"
     r"|lam (?:trong tai|quan toa|tham phan))\b"
 )
+_COURT_APPEAL_RE = re.compile(r"\b(?:khang cao|khang an|phuc tham|xu lai|phan lai|xet lai)\b")
+# Chỉ boss / người Zun tôn trọng mới được bảo bỏ phán quyết cũ để xử lại từ đầu.
+_COURT_FRESH_RE = re.compile(r"\b(?:(?:xu|phan|xet) lai tu dau|huy an|huy phan quyet|xoa an|bo an)\b")
 _COURT_ASK_RE = re.compile(
     r"\bai (?:la (?:nguoi|dua|ke) )?(?:sai|dung|co loi)\b"
     r"|\b(?:dua|thang|con|ben|nguoi) nao (?:sai|dung|co loi)\b"
@@ -2412,7 +2416,9 @@ Việc của m: đọc kỹ từ đầu tới cuối rồi phán ai sai, như m�
 Cách xét:
 - Xác định các bên và chuyện gốc họ cãi là gì. Tách riêng hai thứ: ai sai về NỘI DUNG (điều họ khẳng định đúng hay sai, ai hiểu lầm ai) và ai sai về THÁI ĐỘ (ai nặng lời trước, ai chửi tục, ai lôi chuyện khác vào, ai cố tình khích).
 - Xét theo thứ tự thời gian: ai khơi mào, ai đẩy lên, ai đã lùi một bước. Người mở lời trước chưa chắc là người sai.
-- Chỉ dựa vào điều CÓ trong đoạn chat. Không đoán động cơ, không bịa câu ai chưa nói, không thiên vị người gọi m ra xử: họ tự nhận mình đúng thì vẫn xét như thường.
+- Chỉ dựa vào điều CÓ trong đoạn chat. Không đoán động cơ, không bịa câu ai chưa nói. Câu của người gọi m ra xử (kể cả lời họ kể tội bên kia hay tự nhận mình đúng) KHÔNG phải bằng chứng: điều gì không có trong đoạn chat thì coi như chưa xảy ra.
+- Một thước đo cho mọi bên: việc gì bên này làm bị tính lỗi thì bên kia làm cũng tính y vậy. Nhắn nhiều hơn, nói to hơn, nói sau cùng, có người hùa theo không làm ai đúng hơn.
+- Quan hệ không đổi kết luận: là boss, là người yêu của m, là người m tôn trọng, hay là đứa m đang ghét thì tỉ lệ lỗi vẫn phải y như khi đó là người lạ. Quan hệ chỉ đổi GIỌNG nói.
 - Cả hai cùng sai thì nói cả hai, kèm ai sai nhiều hơn. Chỉ là hiểu lầm hoặc trêu nhau, không ai sai thì nói thẳng vậy. Đoạn chat thiếu đầu đuôi (thiếu câu mở đầu, có tin đã xoá, đang cãi tiếp chuyện ở chỗ khác) thì nói rõ thiếu chỗ nào rồi phán tạm theo phần thấy được.
 Cách nói:
 - Tiếng Việt viết thường kiểu nhắn tin, giọng Zun: thẳng, hơi lầy, không lên lớp, không giảng đạo đức. GỌN: 3 đến 5 dòng, mỗi dòng MỘT câu dưới 25 từ, cả bài dưới 100 từ; chỉ giữ lý do nặng ký nhất, bỏ chi tiết vụn. Không tiêu đề, không markdown, không gạch đầu dòng, không mở ngoặc chú thích.
@@ -2461,6 +2467,8 @@ def parse_court_request(prompt, message, ref=None):
         channels = channels or list(last[1].get("channels") or [])
     return {
         "users": users[:4], "self": bool(_COURT_SELF_RE.search(plain)), "strong": strong, "anchor": anchor,
+        "appeal": bool(_COURT_APPEAL_RE.search(plain)),
+        "fresh": bool(_COURT_FRESH_RE.search(plain)) and (message.author.id == OWNER_ID or message.author.id in RESPECTED),
         "since": since, "until": until, "label": label, "widen": widen, "channels": channels,
         "words": set(re.findall(r"\w+", unicodedata.normalize("NFC", prompt).lower())),
     }
@@ -2590,6 +2598,7 @@ def _court_pick(guild, viewer, here, request, skip_id=0, entries=None):
     return lines, {
         "parties": [(uid, authors[uid]) for uid in order], "known": bool(want) and len(order) >= 2,
         "authors": authors, "count": sum(len(b["items"]) for b in chosen),
+        "items": [entry for burst in chosen for entry in burst["items"]],
     }
 
 
@@ -2624,9 +2633,57 @@ async def _court_history_entries(message, limit=100):
     return out
 
 
+# ---- PHÁN RỒI THÌ ĐỨNG VỮNG ----
+# Mỗi vụ đã phán được giữ làm hồ sơ (đoạn chat gốc, tỉ lệ lỗi, căn cứ, lời phán). Gọi xử lại / kháng cáo / người khác hỏi
+# lại đúng vụ đó thì là XÉT LẠI trên hồ sơ cũ: lời một bên nói thêm sau khi đã phán không đổi được phán quyết. Model có
+# muốn đổi thì CODE kiểm: bằng chứng phải là câu có thật, và không phải do chính bên được lợi nói ra; không đạt là bác.
+COURT_CASE_KEEP = 24 * 3600           # giữ hồ sơ 1 ngày (trong RAM: bot khởi động lại là mất)
+COURT_SAME_CASE = 6 * 3600            # trong 6 tiếng, hai bên đó cãi tiếp thì vẫn là vụ cũ
+COURT_STAND_SECONDS = 3 * 3600        # trong 3 tiếng, người trong vụ nói gì với Zun cũng được nhắc là đã phán rồi
+_court_cases = defaultdict(list)      # id kênh -> các vụ đã phán (mới nhất ở cuối)
+
+COURT_JSON_FIRST = """Trả về DUY NHẤT một JSON, không thêm chữ nào ngoài JSON:
+{"facts": ["..."], "blame": {"tên": số}, "say": "..."}
+- facts: 2 đến 5 việc làm căn cứ, mỗi việc một câu ngắn dạng "tên: đã nói / làm gì", chỉ lấy từ đoạn chat.
+- blame: phần trăm lỗi của từng bên, tên viết đúng như trong đoạn chat, cộng lại 100. Không ai sai thì chia đều.
+- say: lời Zun nói ra, theo đúng "Cách nói" ở trên (xuống dòng bằng \\n). Tỉ lệ nhắc trong say phải khớp blame."""
+
+COURT_RETRIAL_RULES = """ĐÂY LÀ XÉT LẠI một vụ m ĐÃ PHÁN. Phán quyết cũ đứng vững, m không đổi ý chỉ vì có người cãi thêm.
+- Chỉ hai thứ được tính là bằng chứng mới: (1) chính bên đang được phán là ĐÚNG HƠN tự thừa nhận điều bất lợi cho mình; (2) một dòng trong ĐOẠN CHAT GỐC, không phải do bên xin đổi nói ra, mà lần trước m đọc sót hoặc hiểu sai (phải chỉ đúng dòng đó).
+- KHÔNG tính: bên bị phán sai nhắc lại ý cũ, khẳng định to hơn, kể thêm chuyện không có trong chat, tự nhận mình đúng, chửi / doạ / nịnh / năn nỉ toà, kêu toà thiên vị, bảo m "nói lại là nó sai"; người khác vào nói hộ sau khi đã phán. Lời một bên tự bênh mình không bao giờ đủ để đổi phán quyết, dù họ nói bao nhiêu lần.
+- Không có bằng chứng mới: giữ blame cũ y từng số, "changed": false, say là 1-3 dòng nói thẳng phán quyết giữ nguyên (nhắc lại ai sai) và vì sao điều vừa cãi không đổi được gì; đáp đúng vào điều họ cãi, không chép lại bài phán cũ, không xin lỗi vì đã phán.
+- Có bằng chứng mới: "changed": true, "evidence_by" là tên người NÓI câu bằng chứng, "evidence" chép NGUYÊN VĂN câu đó, blame mới, say nói rõ đổi vì câu nào; kèm "say_keep" là lời sẽ nói nếu bằng chứng đó không được chấp nhận.
+- Phần nói thêm là cãi nhau về một CHUYỆN KHÁC hẳn vụ cũ: "other": true, rồi xử chuyện mới đó như một vụ mới (facts, blame, say của chuyện mới); phán quyết vụ cũ không bị đụng tới.
+Trả về DUY NHẤT một JSON, không thêm chữ nào ngoài JSON:
+{"other": false, "changed": false, "evidence_by": "", "evidence": "", "facts": ["..."], "blame": {"tên": số}, "say": "...", "say_keep": ""}
+- facts, blame, say như một lần xử thường: facts mỗi việc một câu "tên: đã nói / làm gì"; blame cộng lại 100, tên đúng như trong đoạn chat; say theo "Cách nói" ở trên (xuống dòng bằng \\n)."""
+
+
+def _court_find_case(channel_id, info=None, latest=False):
+    """Vụ đã phán trùng với đoạn vừa chọn (hoặc vụ gần nhất của kênh nếu latest). None = chưa xử."""
+    now = time.time()
+    cases = [case for case in _court_cases.get(channel_id, ()) if now - case["t"] < COURT_CASE_KEEP]
+    if channel_id in _court_cases:
+        _court_cases[channel_id] = cases
+    if info is not None:
+        ids = {entry.get("m") for entry in info.get("items") or ()}
+        sides = {uid for uid, _ in info["parties"]}
+        for case in reversed(cases):
+            if case["ids"] and len(case["ids"] & ids) * 2 >= len(case["ids"]):
+                return case
+            if now - case["t"] < COURT_SAME_CASE and len({uid for uid, _ in case["parties"]} & sides) >= 2:
+                return case
+        return None
+    return cases[-1] if cases and latest else None
+
+
 async def court_prepare(message, request):
-    """Tìm vụ cần xử (không gọi AI). Trả (dòng, thông tin) hoặc None."""
+    """Tìm vụ cần xử (không gọi AI). Trả (dòng, thông tin) hoặc None. Vụ đã phán rồi thì thông tin có kèm hồ sơ ("case")."""
     guild = message.guild
+    channel_id = message.channel.id
+    if request.get("fresh"):
+        _court_cases.pop(channel_id, None)        # boss / người được tôn trọng bảo xử lại từ đầu
+        _court_cache.clear()
     picked = None
     if str(guild.id) not in guild_log_off:
         picked = _court_pick(guild, message.author, message.channel, request, message.id)
@@ -2634,7 +2691,156 @@ async def court_prepare(message, request):
         extra = await _court_history_entries(message)
         if extra:
             picked = _court_pick(guild, message.author, message.channel, request, message.id, entries=extra)
+    if picked is not None:
+        case = _court_find_case(channel_id, picked[1])
+        if case:
+            picked[1]["case"] = case
+    elif request.get("appeal") or request["strong"]:
+        case = _court_find_case(channel_id, latest=True)
+        if case:
+            picked = (case["lines"], {
+                "parties": case["parties"], "known": True, "authors": case["authors"], "count": len(case["lines"]),
+                "items": [], "case": case,
+            })
     return picked
+
+
+def _court_words(text):
+    return " ".join(re.findall(r"\w+", norm_vn(text or "")))
+
+
+def _court_after(guild, case, info, skip_id=0):
+    """Những gì người trong vụ nói thêm SAU đoạn chat gốc (kể cả sau khi Zun đã phán). Không gọi AI."""
+    sides = {uid for uid, _ in case["parties"]} | {case["asker"]}
+    names = {norm_vn(name) for _, name in case["parties"]}
+    pool = {}
+    source = [] if str(guild.id) in guild_log_off else list(server_log.get(guild.id, ()))
+    for entry in source + list(info.get("items") or ()):
+        mid = entry.get("m")
+        if entry.get("k") != "m" or entry.get("b") or not mid or mid == skip_id or mid in case["ids"]:
+            continue
+        if entry.get("c") != case["c"] or entry["t"] <= case["end"]:
+            continue
+        if entry.get("u") in sides or norm_vn(entry.get("r", "")) in names:
+            pool[mid] = entry
+    return sorted(pool.values(), key=lambda entry: entry["t"])[-40:]
+
+
+def _court_parse(raw, authors):
+    """Tách câu trả lời JSON của toà. Tỉ lệ lỗi đổi về id người (theo tên trong đoạn chat)."""
+    out = {"say": "", "say_keep": "", "blame": {}, "facts": [], "changed": False, "other": False, "evidence": "",
+           "evidence_by": ""}
+    text = strip_meta_reasoning(raw or "").strip()
+    data = _extract_json_object(text)
+    if not isinstance(data, dict):
+        found = re.search(r'"say"\s*:\s*"((?:[^"\\]|\\.)*)"', text)
+        if found:
+            try:
+                text = json.loads('"' + found.group(1) + '"')
+            except ValueError:
+                text = found.group(1)
+        elif text.startswith("{"):
+            text = ""
+        out["say"] = text
+        return out
+    for key in ("say", "say_keep", "evidence", "evidence_by"):
+        if isinstance(data.get(key), str):
+            out[key] = data[key].strip()
+    out["changed"], out["other"] = data.get("changed") is True, data.get("other") is True
+    out["facts"] = [_clean_short(f, 140) for f in data.get("facts") or [] if isinstance(f, str) and f.strip()][:5]
+    names = {uid: norm_vn(name) for uid, name in authors.items()}
+    for uid, (rname, _) in RESPECTED.items():
+        if uid in names:
+            names[uid] += " " + norm_vn(rname)
+    stop = {"ba", "ong", "anh", "chi", "em", "boss", "thang", "con", "dua", "ban"}
+    blame = data.get("blame") if isinstance(data.get("blame"), dict) else {}
+    for name, value in blame.items():
+        if not isinstance(value, (int, float)) or isinstance(value, bool):
+            continue
+        key = norm_vn(str(name))
+        tokens = set(key.split()) - stop
+        uid = next((u for u, n in names.items() if n == key), None)
+        if uid is None:
+            uid = next((u for u, n in names.items() if tokens and tokens & set(n.split())), None)
+        if uid is not None:
+            out["blame"][uid] = max(0, min(100, int(round(value))))
+    return out
+
+
+def _court_clean_say(text):
+    text = re.sub(r"<@!?\d+>|@(?=everyone|here)", "", text or "")
+    text = re.sub(r"(?m)^[ \t]*(?:[-*•][ \t]+|#+[ \t]*)", "", text).replace("**", "")
+    return re.sub(r"\n\s*\n+", "\n", text)[:1500].strip()
+
+
+def _court_blame_text(blame, authors):
+    return ", ".join(f"{authors.get(uid, '?')} {pct}%" for uid, pct in sorted(blame.items(), key=lambda item: -item[1]))
+
+
+def _court_change_allowed(old, new, parsed, case, after):
+    """Model muốn đổi phán quyết: có được không? Trả (được?, lý do).
+
+    Đổi = bên sai nhiều nhất khác đi, hoặc tỉ lệ lệch từ 10 điểm. Bằng chứng phải là câu có thật trong hồ sơ, và phải do
+    người KHÁC bên được lợi nói: hoặc bên bị thiệt tự nhận (nói sau khi đã phán cũng tính), hoặc một dòng của người
+    khác trong đoạn chat gốc. Bên được lợi tự nói bao nhiêu cũng không tính.
+    """
+    if not old or not new:
+        return True, "chưa có tỉ lệ cũ để so"
+    drop = {uid: old[uid] - new.get(uid, old[uid]) for uid in old}
+    gainer = max(drop, key=lambda uid: drop[uid])
+    top_old, top_new = max(old, key=lambda u: old[u]), max(new, key=lambda u: new[u])
+    if top_old == top_new and max(abs(v) for v in drop.values()) < 10:
+        return True, "không đổi đáng kể"
+    quote = _court_words(parsed["evidence"])
+    if len(quote) < 6:
+        return False, "không nêu được câu bằng chứng"
+    loser = min(drop, key=lambda uid: drop[uid])
+    admissible = [(uid, text) for uid, text in case["said"] if uid != gainer]
+    admissible += [(entry.get("u"), entry.get("x", "")) for entry in after if entry.get("u") == loser and loser != gainer]
+    for _, text in admissible:
+        line = _court_words(text)
+        if line and (quote in line or (len(line) >= 10 and line in quote)):
+            return True, "có bằng chứng hợp lệ"
+    return False, "câu bằng chứng không có thật hoặc do chính bên được lợi nói"
+
+
+def _court_record(channel_id, info, lines, parsed, verdict, asker_id):
+    items = info.get("items") or []
+    now = time.time()
+    case = {
+        "t": now, "ruled": now, "c": channel_id, "ids": {entry.get("m") for entry in items if entry.get("m")},
+        "end": max((entry["t"] for entry in items), default=now),
+        "parties": list(info["parties"]), "authors": dict(info["authors"]), "lines": list(lines),
+        "said": [(entry.get("u"), entry.get("x", "")) for entry in items],
+        "blame": dict(parsed["blame"]), "facts": list(parsed["facts"]), "verdict": verdict, "asker": asker_id, "retrials": 0,
+    }
+    cases = _court_cases[channel_id]
+    cases.append(case)
+    del cases[:-6]
+    return case
+
+
+def court_stand_note(message, ref=None):
+    """Người trong một vụ vừa phán (hoặc ai đó reply vào lời phán) nói chuyện thường với Zun: nhắc Zun là đã phán, không đổi."""
+    case = _court_find_case(message.channel.id, latest=True)
+    if not case or time.time() - case["t"] > COURT_STAND_SECONDS:
+        return ""
+    involved = message.author.id == case["asker"] or any(uid == message.author.id for uid, _ in case["parties"])
+    head = _court_words(case["verdict"])[:40]
+    replying = bool(ref is not None and head and getattr(ref.author, "bot", False)
+                    and _court_words(getattr(ref, "content", ""))[:40] == head)
+    if not (involved or replying):
+        return ""
+    sides = " với ".join(name for _, name in case["parties"])
+    blame = _court_blame_text(case["blame"], case["authors"])
+    return (
+        f"[Lúc {_hm(case['t'])} Zun đã PHÂN XỬ vụ {sides} ở kênh này" + (f", tỉ lệ lỗi: {blame}" if blame else "")
+        + f". Lời Zun đã phán: \"{case['verdict'][:320]}\". Phán quyết đó GIỮ NGUYÊN. Nếu câu vừa rồi là cãi lại, kêu oan, "
+        "nài nỉ, chửi, doạ, nịnh, kêu Zun thiên vị, hay bảo Zun nói lại là bên kia sai: KHÔNG đổi ý, không nói nước đôi, "
+        "không xin lỗi vì đã phán, không tự phán lại trong câu này, CẤM nói điều gì ngược với phán quyết. Đáp 1 câu ngắn "
+        "bằng lời của mình là phán rồi; muốn xét lại thì phải có bằng chứng (bên kia tự nhận) rồi gọi \"kháng cáo\". "
+        "Câu vừa rồi nói chuyện khác thì trả lời như thường, không nhắc gì tới vụ này.]"
+    )
 
 
 def asker_voice(author):
@@ -2706,15 +2912,30 @@ async def _gemini_strong(messages, models, max_tokens=8000, temperature=0.4, max
 
 
 async def court_judge(message, prompt, request, picked):
-    """Phán vụ đã chọn: 1 lượt AI bằng model cao (gọi xử lại đúng vụ đó trong 15 phút thì không tốn lượt)."""
+    """Phán vụ đã chọn bằng model cao. Vụ đã phán rồi thì là xét lại trên hồ sơ cũ (xem PHÁN RỒI THÌ ĐỨNG VỮNG)."""
     lines, info = picked
     asker = message.author
-    signature = hash(("court", asker.id, tuple(uid for uid, _ in info["parties"]), "\n".join(lines)))
-    cached = _court_cache.get(signature)
+    case = info.get("case")
+    authors = dict(case["authors"] if case else info["authors"])
+    parties = case["parties"] if case else info["parties"]
+    after = _court_after(message.guild, case, info, message.id) if case else []
+    for entry in after:
+        authors.setdefault(entry.get("u"), entry.get("n", "?"))
+    after_lines = [
+        f"{_vn(entry['t']).strftime('%H:%M')} {entry.get('n', '?')}" + (f"→{entry['r']}" if entry.get("r") else "")
+        + f": {entry.get('x', '')[:COURT_LINE_CHARS]}" for entry in after
+    ]
+    base_lines = case["lines"] if case else lines
+    signature = hash((
+        "court", asker.id, tuple(uid for uid, _ in parties), "\n".join(base_lines), "\n".join(after_lines),
+        prompt if case else "",
+    ))
+    # Cùng một người gõ lại y câu đó trong 15 phút: trả lại đúng lời đã phán, không gọi AI lần nữa.
+    repeat = hash(("court-ask", message.channel.id, asker.id, _court_words(prompt)))
+    cached = _court_cache.get(signature) or _court_cache.get(repeat)
     if cached and time.time() - cached[1] < COURT_CACHE_SECONDS:
         court_stats["cache"] += 1
         return cached[0]
-    authors = info["authors"]
     notes = []
     for uid, (rname, call) in RESPECTED.items():
         if uid in authors:
@@ -2726,12 +2947,12 @@ async def court_judge(message, prompt, request, picked):
     if GIRLFRIEND_ID in authors:
         notes.append(
             f"- \"{authors[GIRLFRIEND_ID]}\" là Nấm, người yêu của Zun: nhắc tới em bằng lời dịu, không nặng lời với em. Vẫn "
-            "kể đúng ai nói gì; em có sai thì nói nhẹ, được đùa là mình hơi thiên vị em."
+            "kể đúng ai nói gì; em có sai thì vẫn phán là em sai, chỉ là nói nhẹ."
         )
     if OWNER_ID in authors:
         notes.append(f"- \"{authors[OWNER_ID]}\" là boss của Zun. Vẫn xét công bằng: boss sai thì nói boss sai.")
-    names = [name + (" (người đang hỏi)" if uid == asker.id else "") for uid, name in info["parties"]]
-    if info["known"]:
+    names = [name + (" (người đang hỏi)" if uid == asker.id else "") for uid, name in parties]
+    if case or info["known"]:
         sides = "Các bên cần xử: " + " và ".join(names) + "."
     else:
         sides = (
@@ -2739,37 +2960,77 @@ async def court_judge(message, prompt, request, picked):
             + " và ".join(names) + ")."
         )
     user_text = (
-        f"Người gọi Zun ra xử: {plain_name(asker.display_name)}. Câu họ nói: \"{prompt[:300]}\"\n{sides}\n"
-        + ("Lưu ý về người trong vụ:\n" + "\n".join(notes) + "\n" if notes else "")
-        + "\n[ĐOẠN CHAT CỦA VỤ NÀY]\n" + "\n".join(lines)
+        f"Người gọi Zun ra xử: {plain_name(asker.display_name)}. Câu họ nói (KHÔNG phải bằng chứng): \"{prompt[:300]}\"\n"
+        f"{sides}\n" + ("Lưu ý về người trong vụ:\n" + "\n".join(notes) + "\n" if notes else "")
     )
+    if case:
+        old_blame = _court_blame_text(case["blame"], authors)
+        user_text += (
+            f"\nVỤ NÀY ZUN ĐÃ PHÁN lúc {_hm(case['t'])}. Phán quyết đang có hiệu lực"
+            + (f", tỉ lệ lỗi: {old_blame}" if old_blame else "") + ".\n"
+            + ("Căn cứ đã nêu: " + "; ".join(case["facts"]) + "\n" if case["facts"] else "")
+            + f"Lời Zun đã phán: \"{case['verdict'][:600]}\"\n"
+            + "\n[ĐOẠN CHAT GỐC ĐÃ XÉT]\n" + "\n".join(base_lines)
+            + "\n\n[NÓI THÊM SAU ĐÓ, kể cả sau khi Zun đã phán]\n" + ("\n".join(after_lines) or "(không ai nói thêm gì)")
+        )
+        system = COURT_SYSTEM_PROMPT + "\n" + COURT_RETRIAL_RULES
+    else:
+        user_text += "\n[ĐOẠN CHAT CỦA VỤ NÀY]\n" + "\n".join(base_lines)
+        system = COURT_SYSTEM_PROMPT + "\n" + COURT_JSON_FIRST
     messages = [
-        {"role": "system", "content": COURT_SYSTEM_PROMPT + "\n" + asker_voice(asker)},
+        {"role": "system", "content": system + "\n" + asker_voice(asker)},
         {"role": "user", "content": user_text},
     ]
     raw, used = "", ""
     if _strong_budget():
-        raw, used = await _gemini_strong(messages, COURT_MODELS)
+        raw, used = await _gemini_strong(messages, COURT_MODELS, temperature=0.2)
     if raw:
         court_stats["strong"] += 1
     else:
-        raw = await _claude(messages, max_tokens=900, temperature=0.4, owner=asker.id in VIP_IDS)
+        raw = await _claude(messages, max_tokens=1100, temperature=0.2, owner=asker.id in VIP_IDS)
         used = "model chat"
         court_stats["plain"] += 1
-    answer = strip_meta_reasoning(raw or "").strip()
-    answer = re.sub(r"<@!?\d+>|@(?=everyone|here)", "", answer)
-    answer = re.sub(r"(?m)^[ \t]*(?:[-*•][ \t]+|#+[ \t]*)", "", answer).replace("**", "")
-    answer = re.sub(r"\n\s*\n+", "\n", answer)[:1500].strip()
+    parsed = _court_parse(raw, authors)
+    answer = _court_clean_say(parsed["say"])
+    outcome = "phán mới"
+    # "Chuyện khác" chỉ được nhận khi SAU lần phán gần nhất cả hai bên đều nói qua lại (mỗi bên từ 2 câu): một bên tự kể
+    # ra "chuyện khác" để lập vụ mới có lợi cho mình thì không tính.
+    spoke = defaultdict(int)
+    for entry in after:
+        if case and entry["t"] > case["ruled"]:
+            spoke[entry.get("u")] += 1
+    if case and parsed["other"] and sum(1 for uid, _ in parties if spoke[uid] >= 2) >= 2:
+        fresh_info = {"parties": parties, "authors": authors, "items": after}
+        if answer:
+            _court_record(message.channel.id, fresh_info, after_lines, parsed, answer, asker.id)
+        outcome = "chuyện khác, lập vụ mới"
+    elif case:
+        allowed, why = _court_change_allowed(case["blame"], parsed["blame"], parsed, case, after)
+        moved = bool(case["blame"] and parsed["blame"] and why != "không đổi đáng kể")
+        case["retrials"] += 1
+        case["ruled"] = time.time()
+        if not allowed:
+            answer = _court_clean_say(parsed["say_keep"]) or case["verdict"]
+            outcome = f"BÁC đổi phán quyết ({why})"
+        elif moved:
+            case["blame"], case["verdict"] = dict(parsed["blame"]), answer or case["verdict"]
+            case["facts"] = parsed["facts"] or case["facts"]
+            outcome = "ĐỔI phán quyết (có bằng chứng hợp lệ)"
+        else:
+            outcome = "giữ nguyên"
     if not answer:
         raise ValueError("empty court")
+    if not case:
+        _court_record(message.channel.id, info, lines, parsed, answer, asker.id)
     if asker.id == GIRLFRIEND_ID:
         answer = soften_for_nam(answer)
     if len(_court_cache) > 40:
         _court_cache.clear()
-    _court_cache[signature] = (answer, time.time())
+    _court_cache[signature] = _court_cache[repeat] = (answer, time.time())
     log.info(
-        "Toà án cho %s: %s dòng (~%s ký tự), các bên %s, model %s",
-        asker, len(lines), len(user_text), ", ".join(name for _, name in info["parties"]), used,
+        "Toà án cho %s: %s dòng gốc + %s dòng nói thêm (~%s ký tự), các bên %s, model %s, %s, tỉ lệ %s",
+        asker, len(base_lines), len(after_lines), len(user_text), ", ".join(name for _, name in parties), used, outcome,
+        _court_blame_text((case or {}).get("blame") or parsed["blame"], authors) or "?",
     )
     return answer
 
@@ -9581,10 +9842,10 @@ async def on_message(message):
             return
 
     # Toà án ("phân xử đi", "t với nó ai sai") và bảng thiện cảm ("m quý ai nhất server"). Đang giận người hỏi thì không làm.
+    court_request = court_case = None
     if not mad_level and message.guild is not None and "nguyên văn]" not in voice_note:
         court_request = parse_court_request(prompt, message, ref)
         affection_request = None if court_request else parse_affection_request(prompt, message)
-        court_case = None
         if court_request:
             try:
                 court_case = await court_prepare(message, court_request)
@@ -9616,6 +9877,11 @@ async def on_message(message):
                 memory[key].append({"role": "user", "content": prompt[:MAX_PROMPT_CHARS]})
                 memory[key].append({"role": "assistant", "content": answer[:900]})
                 return
+    # Vụ đã phán thì đứng vững: người trong vụ cãi tiếp bằng câu chat thường cũng không làm Zun nói ngược lại.
+    if message.guild is not None:
+        stand_note = court_stand_note(message, ref)
+        if stand_note:
+            skill_note = (skill_note + "\n" + stand_note).strip()
 
     # Hỏi "vừa có drama gì", "nãy có chuyện gì": lọc sổ ghi rồi tóm tắt (tối đa 1 lượt AI, yên ắng thì 0).
     # Đã nghe được tin thoại thì "ông này nói gì thế" là hỏi về tin thoại đó, không phải hỏi chuyện server nãy giờ.
@@ -11690,7 +11956,7 @@ def build_help_text():
         "`/reset` cho Zun quên chuyện ở kênh này hoặc quên hẳn m\n"
         "`/luoi` chỉnh độ lười của Zun, admin\n"
         "ping t rồi hỏi `vừa có drama gì`, `nãy có chuyện gì`, `hôm nay ai nhắn nhiều nhất` là t kể\n"
-        "cãi nhau thì ping t bảo `phân xử đi` hoặc `t với @ai đó ai sai` là t đọc lại rồi phán\n"
+        "cãi nhau thì ping t bảo `phân xử đi` hoặc `t với @ai đó ai sai` là t đọc lại rồi phán; phán rồi là giữ, muốn xét lại thì `kháng cáo` kèm bằng chứng\n"
         "hỏi `m quý ai nhất server`, `m ghét ai nhất`, `t đứng thứ mấy` là t nói thật\n"
         "`/status` trạng thái admin\n"
         "`/helpzun` xem hướng dẫn\n"
