@@ -10208,6 +10208,27 @@ async def parse_owner_admin_actions(message, prompt, ref=None, pending=None):
         actions = []
     to_bot = bool(data.get("to_bot", True))
     actions = [a for a in actions[:10] if isinstance(a, dict)]
+
+    def made_up_ids(items):
+        """Dãy số id model tự chế ra (không hề có trong tin nhắn / người được tag / tin được reply)."""
+        return [
+            value for item in items for value in item.values()
+            if isinstance(value, str) and re.fullmatch(r"\d{15,20}", value.strip()) and value.strip() not in context
+        ]
+
+    if made_up_ids(actions) and gemini_keys_available():
+        log.info("Admin parse: model tự chế id %s, bắt trích lại bằng tên", made_up_ids(actions)[:2])
+        context += (
+            "\nLƯU Ý: trong tin nhắn không có dãy số id nào ngoài các id đã ghi ở trên. Người được nhắc bằng TÊN thì target "
+            "PHẢI là đúng cái tên người ra lệnh gõ (vd \"huy\"), TUYỆT ĐỐI không tự viết ra một dãy số id."
+        )
+        try:
+            again = _extract_json_object(await ask(False))
+            redo = [a for a in (again.get("actions") if isinstance(again, dict) else None) or [] if isinstance(a, dict)][:10]
+            if redo and not made_up_ids(redo):
+                actions = redo
+        except Exception as exc:
+            log.warning("Admin parse trích lại lỗi (%s)", type(exc).__name__)
     for index, item in enumerate(actions):
         # Model nhỏ hay viết sai khuôn việc dặn trước: {"auto_rule": {...}}, {"auto_rule": true, ...}, hoặc quên hẳn "type".
         inner = item.get("auto_rule")
