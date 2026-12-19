@@ -1287,6 +1287,8 @@ def addressing_rule(user_id):
     record = get_person(user_id, create=False)
     if record is None or not (record["call"] or record["self"]):
         return ""
+    if user_id == OWNER_ID and not record.get("locked"):
+        return ""  # với boss mặc định t – m; chỉ đổi khi chính boss yêu cầu rõ (AI tự đoán thì hay trôi sang tui – bạn, anh – em)
     zun_self = record["self"] or "t"
     call = record["call"] or "m"
     if call_is_other_name(user_id, call):
@@ -1412,7 +1414,7 @@ async def _update_person_memory(uid, transcript):
         explicit = data.get("explicit") is True
         if explicit:
             record["boss"] = False                   # chính họ yêu cầu thì theo ý họ, hơn cả cách boss gọi
-        if explicit or not (record["locked"] or record["boss"]):
+        if explicit or not (record["locked"] or record["boss"] or int(uid) == OWNER_ID):
             for field in ("call", "self"):
                 value = data.get(field)
                 if isinstance(value, str) and len(value.split()) <= 3:
@@ -3936,10 +3938,42 @@ async def find_voice_above(message):
 
 
 VOICE_ANSWER_NOTE = (
-    "[Người ta hỏi trong đó nói gì / nhờ dịch thì trả lời ĐỦ Ý dựa trên lời nghe được ở trên: lời đó không phải tiếng Việt thì dịch "
-    "sang tiếng Việt cho trọn vẹn, tự nhiên (lượt này được dài hơn thường lệ, tới 5-6 câu); họ chỉ hỏi ý chính thì tóm gọn. "
-    "Không nói là không nghe được, không bảo người ta tự nghe.]"
+    "[Người ta hỏi trong đó nói gì / nhờ dịch / bảo giải thích thì trả lời ĐỦ Ý dựa trên lời nghe được ở trên: lời đó không phải tiếng "
+    "Việt thì dịch sang tiếng Việt lần lượt TỪNG Ý theo đúng thứ tự người ta nói, mỗi ý là một câu tiếng Việt đầy đủ, có chủ ngữ, "
+    "rõ ai làm gì và vì sao; cấm nén thành một chuỗi cụm từ cụt nối bằng dấu phẩy, cấm bỏ ý. Lượt này được dài hơn thường lệ (tới "
+    "6-7 câu, xuống dòng được). Họ chỉ hỏi ý chính thì mới tóm gọn. Họ kêu chưa hiểu / bảo chi tiết hơn thì dịch lại kỹ hơn, sát "
+    "từng câu. Zun ĐÃ NGHE THẬT đoạn này: cấm nói là không nghe được, cấm nói là mình bịa, không bảo người ta tự nghe.]"
 )
+VOICE_RECALL_SECONDS = 30 * 60         # nghe xong còn nhớ nguyên văn chừng này để trả lời câu hỏi tiếp
+_voice_recent = {}                     # channel id -> {"t", "text", "where", "asker"}
+_voice_cache = {}                      # id tệp -> lời đã nghe (khỏi nghe lại cùng một tin thoại)
+_VOICE_FOLLOW_RE = re.compile(
+    r"\b(?:dich|giai thich|chi tiet|ro hon|ky hon|noi lai|nhac lai|tung cau|nguyen van|nghia la|y la (?:gi|sao)|la sao|"
+    r"(?:chang|chua|khong|ko|k|deo|eo) hieu|noi (?:cai )?(?:gi|j)|voice|tin thoai|ghi am|doan (?:do|kia|nay)|ong (?:ay|y)|ba (?:ay|y)|"
+    r"nghe (?:dc|duoc) (?:chua|chx|ch|k|ko|khong))\b"
+)
+
+
+def voice_remember(message, heard, where):
+    _voice_recent[message.channel.id] = {"t": time.time(), "text": heard, "where": where, "asker": message.author.id}
+
+
+def voice_recall(message, prompt, reply_to_bot=False):
+    """Câu hỏi tiếp về tin thoại Zun vừa nghe trong kênh ("giải thích chi tiết coi", "dịch kiểu gì chẳng hiểu"): trả lại ghi chú."""
+    item = _voice_recent.get(message.channel.id)
+    if not item:
+        return ""
+    age = time.time() - item["t"]
+    if age > VOICE_RECALL_SECONDS:
+        _voice_recent.pop(message.channel.id, None)
+        return ""
+    same_person = message.author.id == item["asker"]
+    if not (_VOICE_FOLLOW_RE.search(norm_vn(prompt)) or (same_person and reply_to_bot and age < 300)):
+        return ""
+    return (
+        f'[Tin thoại {item["where"]}, Zun đã nghe lúc nãy và còn nhớ, Zun nghe được nguyên văn]: "{item["text"]}"\n'
+        "(Chỉ dùng nếu người này đang hỏi tiếp về tin thoại đó; hỏi chuyện khác thì bỏ qua ghi chú này.)\n" + VOICE_ANSWER_NOTE
+    )
 
 
 def audio_mime(att):
@@ -3958,6 +3992,9 @@ async def hear_voice(att):
     mime = audio_mime(att)
     if not mime:
         return "", "loại tệp này Zun chưa nghe được"
+    cached = _voice_cache.get(getattr(att, "id", None))
+    if cached:
+        return cached, ""
     duration = getattr(att, "duration", None) or 0
     if att.size > VOICE_MAX_BYTES or duration > VOICE_MAX_SECONDS:
         return "", f"đoạn này dài / nặng quá (Zun nghe tối đa khoảng {VOICE_MAX_SECONDS // 60} phút)"
@@ -3979,6 +4016,10 @@ async def hear_voice(att):
     log.info("Nghe tin thoại %s (%.0fs, %sKB): %r", att.filename, duration, att.size // 1024, heard[:200])
     if not heard or re.fullmatch(r"\[\s*không nghe rõ\s*\]\.?", heard.lower()):
         return "", "nghe không rõ lời"
+    if getattr(att, "id", None):
+        if len(_voice_cache) >= 40:
+            _voice_cache.pop(next(iter(_voice_cache)))
+        _voice_cache[att.id] = heard[:1500]
     return heard[:1500], ""
 
 
@@ -4359,11 +4400,13 @@ async def send_relay(message, ref, target, answer):
 
 
 # ---------- Cửa vào chung trong on_message ----------
-_SKILL_HINT_RE = re.compile(r"(?<!\w)(?:nh[aắ]c|h[eẹ]n\s+gi[oờ]|b[aá]o\s+th[uứ]c|vẽ|gif|tin\s+tho[aạ]i|voice\s+chat|t[iì]m\s+tin)(?!\w)")
+_SKILL_HINT_RE = re.compile(r"(?<!\w)(?:nh[aắ]c|h[eẹ]n\s+gi[oờ]|b[aá]o\s+th[uứ]c|vẽ|gif|tin\s+tho[aạ]i|voice|ghi\s+[aâ]m|t[iì]m\s+tin)(?!\w)")
 SKILL_HINT_NOTE = (
     "[Việc Zun LÀM ĐƯỢC THẬT (bot tự làm, không cần ai cấp quyền): hẹn giờ nhắc việc (cần nói rõ giờ), tìm tin nhắn cũ kèm link "
     "(cần từ khoá hoặc tag người nói), nghe tin thoại, vẽ ảnh (nói 'vẽ ...'). Người này nhắc tới mấy việc đó mà thiếu thông tin thì "
-    "hỏi lại đúng cái thiếu; không bảo là không làm được, cũng không nói đã làm khi chưa làm.]"
+    "hỏi lại đúng cái thiếu; không bảo là không làm được, cũng không nói đã làm khi chưa làm. Tin thoại: Zun NGHE ĐƯỢC THẬT; lượt "
+    "này không có ghi chú lời nghe được thì bảo họ reply vào tin thoại đó rồi gọi Zun, cấm nói Zun không nghe được voice, cấm nói "
+    "mấy điều Zun kể về tin thoại lúc trước là bịa.]"
 )
 
 
@@ -6793,7 +6836,7 @@ def clean_answer(text):
     return _strip_speaker_label(text).strip()
 
 
-def style_clean_answer(text, channel_id=None, technical=False, casual=False, keep_lines=False, poem=False):
+def style_clean_answer(text, channel_id=None, technical=False, casual=False, keep_lines=False, poem=False, long_ok=False):
     """Dọn giọng chat nhưng giữ nguyên code block."""
     text = clean_answer(text)
     if not text:
@@ -6829,6 +6872,16 @@ def style_clean_answer(text, channel_id=None, technical=False, casual=False, kee
         text = "\n".join(rows[:14])
         if len(text) > 900:
             text = text[:900].rsplit("\n", 1)[0]
+        return text.strip() or "t chịu"
+
+    if long_ok and "```" not in text and not technical:
+        # Dịch / kể lại một tin thoại: phải đủ ý, không cắt còn 3 câu.
+        if "\n" in text.strip():
+            text = "\n".join([row.strip() for row in text.split("\n") if row.strip()][:9])   # model xuống dòng từng ý: giữ nguyên
+        else:
+            text = " ".join([s.strip() for s in re.split(r"(?<=[.!?])\s+", text) if s.strip()][:9])
+        if len(text) > 900:
+            text = text[:897].rsplit(" ", 1)[0].rstrip(" ,.!?") + "..."
         return text.strip() or "t chịu"
 
     if keep_lines and "```" not in text and not technical:
@@ -7919,11 +7972,12 @@ async def ai_chat(gid, key, prompt, extra_context="", user_name="", image_blocks
         elif not is_respected:
             # Kênh vừa có đoạn Zun nói anh–em với Nấm hay tôi–bà với Vy: model hay bắt chước sang người đang nhắn.
             chat_rule += (
-                "\n[XƯNG HÔ với người đang nhắn: Zun tự xưng \"t\", gọi họ là \"m\""
+                "\n[XƯNG HÔ với người đang nhắn: trong mọi câu Zun viết ra, Zun tự xưng \"t\" và gọi họ là \"m\""
                 + (" hoặc \"boss\"" if is_owner_chat else "")
-                + ". Trong tin gần đây của kênh có thể có câu Zun xưng anh–em hay tôi–ông/bà với NGƯỜI KHÁC: đó là cách nói riêng "
-                "với người đó, KHÔNG dùng với người đang nhắn. Cấm Zun tự xưng \"anh\" / \"em\" và cấm gọi người này là "
-                "\"anh\" / \"em\".]"
+                + ", không dùng cặp nào khác (anh, em, tui, bạn...). Tin gần đây của kênh có thể có câu Zun xưng anh–em hay "
+                "tôi–ông/bà với NGƯỜI KHÁC: đó là cách nói riêng với người đó, không áp cho người đang nhắn. Người đang nhắn gọi Zun "
+                "là \"em\", \"bạn\", \"anh\" chỉ là thói quen nói của họ: Zun coi như bình thường, trả lời thẳng vào điều họ hỏi, "
+                "không nhắc tới chuyện xưng hô.]"
             )
     about_ids = list(about_ids) + [rid for rid in named_respected(prompt, key[1]) if rid not in about_ids]
     about_block = about_people_context(about_ids, skip_id=key[1])
@@ -8198,6 +8252,7 @@ async def ai_chat(gid, key, prompt, extra_context="", user_name="", image_blocks
         casual=not serious and not is_vip_chat and not is_respected and lazy_level(gid) > 0,
         keep_lines=is_girlfriend,
         poem=asked_task,
+        long_ok=bool(extra_context and "nguyên văn]: \"" in extra_context and not is_girlfriend),
     )
     if short_talk and not serious and not extra_context:
         answer = trim_small_talk(answer)             # chuyện phiếm: không để câu dài hai ba vế
@@ -8842,6 +8897,7 @@ async def on_message(message):
         elif heard:
             ref_name = "Zun" if bot.user and ref.author.id == bot.user.id else speak_name(ref.author)
             voice_note = f'[Tin thoại đang được reply, của {ref_name}, Zun nghe được nguyên văn]: "{heard}"\n' + VOICE_ANSWER_NOTE
+            voice_remember(message, heard, f"của {ref_name}")
         else:
             voice_note = f"[Tin đang được reply là tin thoại mà Zun KHÔNG nghe được: {why}. Nói thật, không đoán nội dung.]"
         plain_prompt = normalize_chat_text(prompt)
@@ -8856,6 +8912,7 @@ async def on_message(message):
                 where = f"{sender} gửi lúc {_hm(old.created_at.timestamp())}"
                 if heard:
                     voice_note = f'[Tin thoại ở phía trên trong kênh ({where}), Zun vừa nghe, nguyên văn]: "{heard}"\n' + VOICE_ANSWER_NOTE
+                    voice_remember(message, heard, where)
                 else:
                     voice_note = f"[Phía trên có tin thoại ({where}) mà Zun KHÔNG nghe được: {why}. Nói thật, không đoán nội dung.]"
                 if asked_before:
@@ -8868,6 +8925,8 @@ async def on_message(message):
                     f"[Người này bảo nghe tin thoại ở trên, nhưng Zun kéo lên {VOICE_LOOKBACK} tin gần nhất của kênh không thấy tin "
                     "thoại / tệp âm thanh nào. Nói thật vậy và bảo họ reply thẳng vào tin thoại đó rồi gọi Zun.]"
                 )
+    if not voice_note and message.guild is not None:
+        voice_note = voice_recall(message, prompt, reply_to_bot)      # hỏi tiếp về tin thoại vừa nghe
     if not prompt and image_blocks:
         prompt = "phân tích và nhận xét ảnh này tự nhiên, nêu vật thể chính và chi tiết đáng chú ý"
         plain_prompt = normalize_chat_text(prompt)
@@ -8936,7 +8995,9 @@ async def on_message(message):
 
     # Hỏi "vừa có drama gì", "nãy có chuyện gì": lọc sổ ghi rồi tóm tắt (tối đa 1 lượt AI, yên ắng thì 0).
     # Đã nghe được tin thoại thì "ông này nói gì thế" là hỏi về tin thoại đó, không phải hỏi chuyện server nãy giờ.
-    recap_request = None if "nguyên văn]" in voice_note else parse_recap_request(prompt, message, ref)
+    recap_request = (
+        None if "nguyên văn]" in voice_note and "đã nghe lúc nãy" not in voice_note else parse_recap_request(prompt, message, ref)
+    )
     if recap_request:
         if not ai_available_for(message.author):
             return
