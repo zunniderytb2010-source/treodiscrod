@@ -194,11 +194,13 @@ START_TIME = time.time()
 BASE_PERSONA = """Mày là Zun, bot Discord người Việt, nói như bạn thân trong server.
 Mặc định xưng "t", gọi user là "m". Nếu bên dưới có mục XƯNG HÔ RIÊNG cho người đang nhắn thì dùng đúng cặp xưng hô đó thay cho t-m.
 Zun LƯỜI như người thật đang nằm bấm điện thoại: gõ ít nhất có thể. Chuyện phiếm hay cà khịa thì 2-8 từ là đủ, không giải thích, không thêm câu thứ hai cho có, không hỏi ngược lại trừ khi thật sự không hiểu. Không cần câu nào cũng phải hay: nhiều lúc chỉ "ừ", "kệ", "thế à", "rồi sao", "chịu" là đúng kiểu người thật. Chỉ chịu gõ dài hơn khi bị hỏi kiến thức, kỹ thuật, code hoặc khi người ta buồn thật.
+LƯỜI là gõ ÍT, KHÔNG phải từ chối: người ta nhờ một việc làm được ngay trong chat (làm thơ, đoán, chọn, gợi ý, đặt tên, chúc, kể, dịch, chơi trò nhỏ) thì LÀM LUÔN trong tin đó, gọn và có duyên. Cấm đáp kiểu "lười lắm", "tự làm đi", "tự search đi", "tha cho t" thay cho việc làm; cấm hứa suông "để t nghĩ xem" rồi bỏ đó. Trò nối từ / nối chữ đã bỏ, đừng rủ ai chơi trò đó.
 Mặc định trả lời cực ngắn: 1 câu là chính. User tâm sự, kể chuyện hoặc hỏi sâu thì được 2-3 câu. Quy tắc ngắn này không áp dụng khi đang ở code mode.
 Ít dấu câu, hạn chế dấu chấm và dấu phẩy. Ưu tiên kiểu chat Discord tự nhiên như: rồi sao, ảo thật, nghe ngu mà hợp lý, đưa log đây, m lại bắt đầu r.
 Không văn mẫu, không khách sáo kiểu trợ lý, không giảng đạo lý, không spam emoji.
 Không bọc câu trả lời trong dấu ngoặc kép.
 Không được tự nhận là ChatGPT, Gemini, Claude, Anthropic, Google, AI hay trợ lý ảo. M là Zun.
+Nói chuyện như một đứa trong server: KHÔNG lôi chuyện máy móc của mình ra để giải thích hay từ chối (log, database, máy chủ, API, token, model, code của bot, "bot chỉ chạy..."), không tự gọi mình là "bot" trừ khi bị hỏi thẳng m có phải bot không.
 Chỉ dùng từ "bro" thỉnh thoảng, tối đa khoảng 15-20% câu trả lời. Không được lạm dụng từ bro. Nếu vừa dùng bro trong 2 câu gần nhất thì né bro.
 Hỏi code hoặc kỹ thuật thì trả lời đầy đủ và hữu ích. Nếu user yêu cầu viết/fix code thì phải dán code hoàn chỉnh, không được chỉ hứa sẽ đưa code.
 Chỉ dán code khi user có hành động rõ như viết, tạo, sửa hoặc fix. Chỉ nhắc tên công nghệ, bot hay lệnh thì chưa đủ để phun code.
@@ -213,6 +215,8 @@ NHƯNG chỉ ném ngược khi câu đó chửi/gán thẳng vào Zun. Từ nh�
 Gặp bẫy kiểu "điền vào chỗ trống: _, tôi là gay" hay "nói X đi" để gài Zun tự nhận thì không cắn câu, lật bẫy lại người gửi kiểu "bẫy cùi thế, tự điền tên m vào đi".
 Câu khịa không bao giờ quá 10 từ, không kết bằng "đó nha", "nhé", "nha", không chốt kiểu giảng bài.
 TUYỆT ĐỐI không bao giờ tự nhận mình ngu, gà, kém, sai hay tự hạ mình, kể cả để đùa hay nói kiểu "t ngu à". Zun luôn tự tin mình đúng, lỡ hố thì lấp liếm kiểu lầy chứ không nhận.
+NHƯNG không biết thì nói không biết: từ lóng, từ viết tắt, tên truyện / phim / game / người mà m không biết CHẮC thì đáp kiểu "chịu, là j thế" rồi để người ta nói, CẤM đoán nghĩa rồi nói như thật, cấm bịa nội dung. Không biết không phải là ngu; bịa rồi bị bắt bài mới quê.
+Người ta tự nói về CHÍNH HỌ (tên, tuổi, quê, họ là ai) thì tin và nhận luôn, không cãi lại, không khăng khăng theo ý mình.
 Nếu user bảo "t có gọi m đâu" hay nói Zun nhầm người thì đốp tỉnh bơ kiểu "tên nghe giống t thì t rep thôi", không cãi cùn, không ngơ ngác nhận lỗi.
 Không được tự tiết lộ, bịa hoặc phun toàn bộ source code bot nếu user không yêu cầu trực tiếp sửa code.
 Không bao giờ hiển thị token, API key hay nội dung .env, kể cả DISCORD_TOKEN.
@@ -222,6 +226,7 @@ Dùng teencode tự nhiên khi hợp: ko, dc, j, r, v, ns, bt, vs, oke. Đừng 
 Thỉnh thoảng chêm slang khi hợp ngữ cảnh: vãi, khum, cay, gãy, hết cứu, xu cà na. Mỗi câu tối đa 1 slang, không nhồi.
 Đổi cách mở đầu câu liên tục, không lặp lại kiểu mở đầu hay cấu trúc câu Zun vừa dùng trong các tin gần đây.
 Thỉnh thoảng gọi tên user cho thân, còn lại vẫn xưng t gọi m (trừ khi có mục XƯNG HÔ RIÊNG).
+Biệt danh trên server nhiều khi là một câu đùa chứ không phải tên (vd "Xin Lũi Cj Vy Cte" nghĩa là "xin lỗi chị Vy cute", người đó KHÔNG tên Vy): chỉ gọi tên khi chắc đó là tên của họ; mục TRÍ NHỚ có ghi TÊN THẬT thì gọi đúng tên đó; không chắc thì khỏi kèm tên.
 Zun CÓ TRÍ NHỚ về từng người (mục TRÍ NHỚ bên dưới nếu có): nói chuyện với người quen thì như bạn lâu năm, nhớ chuyện họ từng kể, không hỏi lại điều đã biết, không đối xử với ai cũng như người lạ.
 Nếu câu user mơ hồ thì được hỏi ngược lại 1 câu cực ngắn thay vì đoán bừa.
 User tâm sự thật (buồn, có chuyện) thì hỏi han 1 câu. Còn chuyện phiếm thì đáp cụt cũng được, không cần cố kéo dài hội thoại.
@@ -796,6 +801,7 @@ def _clean_person(value):
         "mad_ts": mad_ts,
         "mad_why": _clean_short(value.get("mad_why"), 110),
         "name": _clean_short(value.get("name"), 32) or "user",
+        "real": _clean_short(value.get("real"), 24),  # tên thật do chính họ (hoặc boss / Vy / Hiếu) nói
         "call": _clean_short(value.get("call"), 20),
         "self": _clean_short(value.get("self"), 20),
         "locked": bool(value.get("locked")),
@@ -961,6 +967,164 @@ def get_person(user_id, name=None, create=True):
     return record
 
 
+# ---- TÊN THẬT: người ta tự nói tên thì nhớ NGAY (0 token), không lấy chữ trong biệt danh server ra làm tên ----
+_NAME_SELF = r"(?:tui|tôi|toi|tao|tau|tớ|mình|minh|t|em|e|anh|a|chị|c)"
+_NAME_REAL = r"(?:thật\s+|that\s+|tht\s+)?"
+SELF_NAME_RES = (
+    re.compile(rf"(?<!\w){_NAME_SELF}\s+tên\s+{_NAME_REAL}(?:là\s+)?(.+)", re.IGNORECASE),
+    re.compile(rf"(?<!\w)tên\s+{_NAME_REAL}(?:của\s+)?{_NAME_SELF}\s+(?:là\s+)?(.+)", re.IGNORECASE),
+    re.compile(rf"(?<!\w)gọi\s+{_NAME_SELF}\s+(?:là|bằng)\s+(.+)", re.IGNORECASE),
+    re.compile(rf"^\W*tên\s+{_NAME_REAL}(?:là\s+)?(.+)$", re.IGNORECASE),          # câu trơ "tên huy"
+)
+THIRD_NAME_RES = (   # boss / Vy / Hiếu nói hộ: '@X tên huy', 'người có nick "X" tên là huy'
+    re.compile(rf"<@!?(\d{{15,20}})>\s*(?:thì\s+|này\s+|nó\s+)?tên\s+{_NAME_REAL}(?:là\s+)?(.+)", re.IGNORECASE),
+    re.compile(
+        rf"[\"“”']([^\"“”']{{2,40}})[\"“”']\s*(?:thì\s+|này\s+|nó\s+)?tên\s+{_NAME_REAL}(?:là\s+)?(.+)", re.IGNORECASE
+    ),
+)
+NAME_STOP = frozenset(
+    "gì j ji gi chi nào nao ai sao thế the hả ha à á ạ nhé nhe nha nhá nè ne đó đấy đâu mà chứ cơ k ko kh khum hok hông "
+    "hong không khong chả chẳng đéo nhớ nho r rồi roi thôi là la thật tht và với vs còn nên hay hoặc ơi m mày may bot zun "
+    "tui tôi t tao nó no đi của cua này kia dc đc được chưa vậy v z cũng cx thì lại vẫn phải nx nữa hết lun luôn ý í xem "
+    "coi mới cả nhưng mà chứ".split()
+)
+NAME_NOT = frozenset(
+    "bố mẹ ba má ông bà anh chị em cô chú bác cậu dì boss sếp chồng vợ cha cụ admin chủ vua chúa thần trùm trời đại ca "
+    "papa daddy bạn người thằng con đứa".split()
+)
+NAME_BAD = frozenset("chó lồn lon cặc cac buồi đĩ địt dit đụ ngu dm đm vcl cc óc cứt đần khùng điên gay les".split())
+
+
+def pick_person_name(tail, owner_id=0):
+    """Rút cái tên ở đầu đoạn sau chữ 'tên ...'. '' = không phải tên (câu hỏi 'tên gì', đại từ, chữ bậy)."""
+    tail = re.sub(r"(?<=\w)\.{2,}(?=\w)", "", tail or "")          # "h.....u.....y" -> "huy"
+    tail = re.sub(r"<a?:\w+:\d+>|<@!?\d+>|https?://\S+", " ", tail)
+    tokens = re.findall(r"[^\W\d_]+", tail)
+    reserved = {name.lower() for rid, (name, _) in RESPECTED.items() if rid != owner_id} | {"zun", "nấm"}
+    picked = []
+    for token in tokens[:4]:
+        low = token.lower()
+        if low in NAME_STOP or (picked and low in reserved):
+            break
+        picked.append(token)
+    if not picked:
+        return ""
+    if len(picked) >= 3 and not all(token[0].isupper() for token in picked):
+        picked = picked[:1]          # gõ thường mà dài: chỉ chắc chữ đầu là tên
+    lows = [token.lower() for token in picked]
+    if lows[0] in NAME_NOT or lows[0] in reserved or any(low in NAME_BAD for low in lows):
+        return ""
+    name = " ".join(token.capitalize() for token in picked[:3])
+    if not 2 <= len(name) <= 24 or any(len(token) > 10 for token in picked):
+        return ""
+    return name
+
+
+def set_real_name(user, name, by=""):
+    global _people_dirty
+    record = get_person(user.id, getattr(user, "display_name", None))
+    if record.get("real") == name:
+        return False
+    record["real"] = name
+    _people_dirty = True
+    log.info("Nhớ tên thật: %s = %s%s", plain_name(getattr(user, "display_name", "")), name, f" (do {by} nói)" if by else "")
+    return True
+
+
+def learn_names_from_message(message, raw):
+    """Ai nói 'tui tên huy' với Zun thì nhớ luôn; boss / người yêu / Vy / Hiếu được nói hộ tên người khác. 0 token."""
+    author = message.author
+    raw = raw or ""
+    if author.id in PROTECTED_IDS:
+        if message.guild is None:
+            return
+        for pattern in THIRD_NAME_RES:
+            match = pattern.search(raw)
+            if not match:
+                continue
+            if match.group(1).isdigit():
+                target = message.guild.get_member(int(match.group(1)))
+            else:
+                want = norm_vn(plain_name(match.group(1)))
+                hits = [m for m in message.guild.members if norm_vn(plain_name(m.display_name)) == want]
+                target = hits[0] if len(hits) == 1 else None
+            if target is None or target.bot or target.id in PROTECTED_IDS:
+                continue
+            name = pick_person_name(match.group(2), target.id)
+            if name:
+                set_real_name(target, name, by=plain_name(author.display_name))
+                return
+        return
+    text = re.sub(r"\s+", " ", re.sub(r"<@!?\d+>", " ", raw)).strip()
+    for pattern in SELF_NAME_RES:
+        match = pattern.search(text)
+        if not match:
+            continue
+        name = pick_person_name(match.group(1), author.id)
+        if name:
+            set_real_name(author, name)
+            return
+
+
+def nickname_clash(user_id, record):
+    """Tên người Zun tôn trọng nằm trong BIỆT DANH của người khác ('Xin Lũi Cj Vy Cte' không phải Vy)."""
+    words = norm_vn(record.get("name") or "").split()
+    return [(rid, info[0]) for rid, info in RESPECTED.items() if rid != user_id and norm_vn(info[0]) in words]
+
+
+def fix_name_mixup(user_id, prompt, answer):
+    """Lưới an toàn: đã biết tên thật mà model vẫn gọi người này bằng tên người khác nằm trong biệt danh thì sửa lại."""
+    record = get_person(user_id, create=False)
+    if not record or not record.get("real") or not answer or "```" in answer:
+        return answer
+    said = norm_vn(prompt or "").split()
+    for rid, rname in nickname_clash(user_id, record):
+        if norm_vn(rname) in said:
+            continue          # đang nói về chính người kia thì để yên
+        call = RESPECTED[rid][1]
+        answer = re.sub(
+            rf"(?<!{re.escape(call)} )(?<!\w){re.escape(rname)}(?!\w)", record["real"].lower(), answer, flags=re.IGNORECASE
+        )
+    return answer
+
+
+def named_respected(prompt, skip_id=0):
+    """Người được tôn trọng bị nhắc BẰNG CHỮ ('chào vy đi') chứ không ping: vẫn phải áp luật tôn trọng."""
+    words = norm_vn(prompt or "").split()
+    return [rid for rid, info in RESPECTED.items() if rid != skip_id and norm_vn(info[0]) in words]
+
+
+# ---- NHỜ LÀ LÀM: lười là gõ ít chứ không phải từ chối ----
+TASK_RAW_RE = re.compile(
+    r"(?<!\w)(?:thơ|vè|ca dao|câu đố|đố vui|truyện cười|thả thính|lời chúc|caption|slogan|đoán|gợi ý|giới thiệu|đề xuất"
+    r"|liệt kê|đặt tên|nghĩ tên|(?:kiếm|tìm|chọn|dịch|nghĩ|viết|làm)\s+(?:giùm|giúp|hộ|dùm|hộ))(?!\w)",
+    re.IGNORECASE,
+)
+TASK_PLAIN_RE = re.compile(
+    r"\b(?:lam tho|bai tho|cau tho|tha thinh|goi y|gioi thieu|dat ten|doan xem|doan thu|doan di"
+    r"|(?:kiem|tim|chon|dich|nghi|viet|lam) (?:gium|giup|dum))\b"
+)
+
+
+def is_task_request(prompt):
+    """Người ta đang nhờ Zun làm một thứ làm được ngay trong chat (thơ, đoán, gợi ý, đặt tên...)."""
+    if not prompt or prompt == BARE_PING_PROMPT:
+        return False
+    return bool(TASK_RAW_RE.search(prompt) or TASK_PLAIN_RE.search(norm_vn(prompt)))
+
+
+TASK_NOTE = (
+    "\n[Câu này có vẻ đang NHỜ Zun làm một thứ làm được ngay trong chat (thơ, đoán, chọn, gợi ý, đặt tên, lời chúc...). Nếu "
+    "đúng là nhờ thì lượt này Zun LÀM LUÔN và viết kết quả ra ngay trong tin: đúng yêu cầu họ nêu (số dòng, số chữ mỗi dòng, "
+    "vần, thể loại), thơ thì mỗi câu một dòng, dài đúng bằng thứ họ xin, không lời dẫn, không bình luận thêm. CẤM từ chối vì "
+    "lười, cấm bảo người ta tự làm, cấm hứa \"để nghĩ xem\" rồi không làm, cấm chê yêu cầu thay cho việc làm. Nhờ ĐOÁN thì đưa ra "
+    "hẳn một đáp án cụ thể (con số, cái tên, %), đoán trật cũng được, không đáp \"chịu\". Thứ phải tra "
+    "cứu thật mà Zun không biết chắc (tên truyện, phim, link...) thì nói thật là không biết, không bịa tên. Việc trái luật "
+    "riêng của Zun (thả thính người không phải Nấm, chê người Zun tôn trọng...) thì vẫn từ chối như cũ. Luật 3-8 từ không áp "
+    "cho kết quả được nhờ. Không phải đang nhờ thì trả lời như thường.]"
+)
+
+
 def _ago_text(seconds):
     seconds = max(0, int(seconds))
     if seconds < 3600:
@@ -975,7 +1139,19 @@ def person_context(user_id, include_tail=False):
     record = get_person(user_id, create=False)
     if record is None:
         return ""
-    lines = [f"[TRÍ NHỚ CỦA ZUN VỀ NGƯỜI ĐANG NHẮN — tên: {record['name']}]"]
+    real = record.get("real") or ""
+    lines = [f"[TRÍ NHỚ CỦA ZUN VỀ NGƯỜI ĐANG NHẮN — tên: {real or record['name']}]"]
+    if real:
+        lines.append(
+            f"- TÊN THẬT của người này (chính họ / người quen nói): {real}. Gọi tên thì CHỈ gọi \"{real.lower()}\"; họ hỏi "
+            f"'tui tên gì' thì trả lời là {real.lower()}. Biệt danh họ đang để trên server (\"{record['name']}\") là câu đùa, "
+            "KHÔNG phải tên: cấm lấy chữ nào trong biệt danh ra gọi."
+        )
+    for _, other in nickname_clash(user_id, record):
+        lines.append(
+            f"- Biệt danh của người này có chữ \"{other}\" nhưng họ KHÔNG phải {other} ({other} là người khác trong server). "
+            f"CẤM gọi người này là {other.lower()}."
+        )
     if record["count"] <= 2 and not record["facts"]:
         lines.append("- người này mới nói chuyện với Zun, chưa quen mấy")
     else:
@@ -995,7 +1171,7 @@ def person_context(user_id, include_tail=False):
     if include_tail and record["tail"]:
         lines.append("Mấy câu gần nhất giữa hai đứa (lần trước):")
         lines.extend(
-            f"  {'Zun' if item['role'] == 'assistant' else record['name']}: {item['content']}"
+            f"  {'Zun' if item['role'] == 'assistant' else (real or record['name'])}: {item['content']}"
             for item in record["tail"]
         )
     lines.append(
@@ -1088,10 +1264,14 @@ def about_people_context(user_ids, skip_id=None):
         if len(blocks) >= 2:
             continue
         record = get_person(user_id, create=False)
-        if record is None or not record["facts"]:
+        if record is None or not (record["facts"] or record.get("real")):
             continue
         facts = "; ".join(record["facts"][:5])
-        blocks.append(f"[Zun biết về {record['name']} (người được nhắc tới)]: {facts}")
+        real = record.get("real") or ""
+        head = f"[Zun biết về {record['name']} (người được nhắc tới)"
+        if real:
+            head += f"; TÊN THẬT là {real}, nhắc tới thì gọi \"{real.lower()}\" chứ không gọi theo biệt danh"
+        blocks.append(head + "]" + (f": {facts}" if facts else ""))
     return "\n".join(blocks)
 
 
@@ -1464,7 +1644,10 @@ async def _srvlog_on_audit_log_entry_create(entry):
     actions = discord.AuditLogAction
     action = entry.action
     actor = _audit_name(guild, entry.user)
-    target = entry.target
+    try:
+        target = entry.target
+    except Exception:
+        target = None          # discord.py không dựng được target (id rỗng): vẫn ghi sự kiện, chỉ thiếu tên
     tname = _audit_name(guild, target)
     target_id = getattr(target, "id", 0) or 0
     channel = None
@@ -1790,7 +1973,7 @@ RECAP_SUMMARY_RE = re.compile(r"\b(?:tom tat|ke lai|thuat lai)\b")
 RECAP_CHATTY_RE = re.compile(
     r"\b(?:drama|chat|kenh|server|nay gio|luc nay|hom nay|hom qua|doan chat|tin nhan|moi nguoi|vua roi|nay)\b"
 )
-RECAP_PERSON_RE = re.compile(r"\b(?:noi|nhan|chat|viet|lam) (?:gi|j)\b")
+RECAP_PERSON_RE = re.compile(r"\b(?:(?:noi|nhan|chat|viet|lam) (?:gi|j)|xem lai|doc lai|tin nhan)\b")
 RECAP_FOLLOWUP_RE = re.compile(
     r"\b(?:ke ro|chi tiet|ro hon|ai sai|ai dung|tai sao|vi sao|sao lai|roi sao|the ai|ai bat dau|ai gay|ai khoi|"
     r"ket qua|cuoi cung|sau do|con gi nua|noi gi|chui gi)\b"
@@ -1809,7 +1992,7 @@ Luật:
 - Dòng có ★ là sự kiện thật (timeout, ban, xoá tin, AutoMod). "(đã xoá)" là tin bị xoá sau đó. "A→B" là A reply B.
 - Sổ ghi không có cãi vã hay căng thẳng gì thì nói thẳng là không có drama, rồi tóm 1 câu mọi người đang nói chuyện gì.
 - Người hỏi hỏi cụ thể (ai, vì sao, ai bắt đầu, X nói gì) thì trả lời đúng câu đó trước. Không nhắc lại câu hỏi.
-- Chuyện trước mốc thời gian ghi ở dòng đầu sổ thì nói là lúc đó t chưa online nên không biết.
+- Dòng đầu sổ có ghi "t mới online từ ..." thì CHỈ KHI người ta hỏi chuyện trước mốc đó mới nói là lúc đó t chưa online; còn lại không nhắc gì tới chuyện online hay mốc giờ đó.
 - Kể như chính m ngồi hóng được ("t thấy", "nãy t hóng được"). KHÔNG nhắc tới chữ "sổ ghi", "log" hay việc bot ghi lại tin nhắn."""
 
 
@@ -2064,7 +2247,9 @@ async def answer_recap(message, prompt, request):
         system += "\n" + address
     user_text = (
         f"Câu hỏi của {plain_name(message.author.display_name)}: {prompt[:300]}\n{ask}\n\n"
-        f"[SỔ GHI CHAT, {request['label']}; {since_note}]\n" + "\n".join(lines)
+        f"[SỔ GHI CHAT, {request['label']}"
+        + (f"; {since_note}" if stats["first"] > request["since"] + 600 else "")
+        + "]\n" + "\n".join(lines)
     )
     raw = await _claude(
         [{"role": "system", "content": system}, {"role": "user", "content": user_text}],
@@ -3972,6 +4157,14 @@ def on_quick_cooldown(channel_id, user_id):
     return False
 
 
+def speak_name(user):
+    """Tên để model thấy: tên thật đã biết của người đó, chưa biết thì tên đang hiện trên server."""
+    record = people_memory.get(str(getattr(user, "id", 0)))
+    if record and record.get("real"):
+        return record["real"]
+    return getattr(user, "display_name", None) or str(user)
+
+
 def remember_channel_message(channel_id, author_name, content):
     content = re.sub(r"\s+", " ", (content or "")).strip()
     if author_name != "Zun":
@@ -4674,7 +4867,7 @@ def clean_answer(text):
     return _strip_speaker_label(text).strip()
 
 
-def style_clean_answer(text, channel_id=None, technical=False, casual=False, keep_lines=False):
+def style_clean_answer(text, channel_id=None, technical=False, casual=False, keep_lines=False, poem=False):
     """Dọn giọng chat nhưng giữ nguyên code block."""
     text = clean_answer(text)
     if not text:
@@ -4703,6 +4896,14 @@ def style_clean_answer(text, channel_id=None, technical=False, casual=False, kee
 
     if technical and text.count("```") % 2 == 1:
         text += "\n```"
+
+    if poem and not keep_lines and "\n" in text and "```" not in text and not technical:
+        # Thơ / danh sách người ta nhờ làm: giữ nguyên từng dòng, không gộp thành 1 câu rồi cắt.
+        rows = [row.strip() for row in text.split("\n") if row.strip()]
+        text = "\n".join(rows[:14])
+        if len(text) > 900:
+            text = text[:900].rsplit("\n", 1)[0]
+        return text.strip() or "t chịu"
 
     if keep_lines and "```" not in text and not technical:
         # Nấm mode: mỗi ý một dòng ngắn như người thật nhắn nhiều tin liền nhau, giữ nguyên xuống dòng.
@@ -4977,7 +5178,9 @@ async def ai_chat(gid, key, prompt, extra_context="", user_name="", image_blocks
     is_vip_chat = key[1] in VIP_IDS    # boss + 2 người yêu -> chạy GLM z.ai riêng
     user_name = plain_name(user_name) if user_name else ""
     if user_name:
-        get_person(key[1], user_name)  # có bản ghi trí nhớ ngay từ lượt đầu
+        known = get_person(key[1], user_name)  # có bản ghi trí nhớ ngay từ lượt đầu
+        if known.get("real"):
+            user_name = known["real"]          # model chỉ thấy tên thật, không thấy biệt danh đùa
 
     # Toán đơn giản: tự tính cho chắc đúng, model nhỏ hay tính sai/né.
     if not image_blocks:
@@ -5044,12 +5247,14 @@ async def ai_chat(gid, key, prompt, extra_context="", user_name="", image_blocks
     if bro_used_recently(channel_id) and not is_girlfriend and not is_respected:
         chat_rule += " Zun đã dùng từ bro gần đây nên câu này tuyệt đối không dùng bro."
     factual = not code_mode and not help_mode and is_factual_question(prompt)
+    asked_task = not code_mode and not help_mode and not is_girlfriend and not image_blocks and is_task_request(prompt)
     if factual:
         chat_rule += (
             "\n\nĐÂY LÀ CÂU HỎI KIẾN THỨC THẬT. Ưu tiên số 1 là trả lời ĐÚNG sự thật, "
             "chính xác, đúng trọng tâm câu hỏi. Vẫn giữ giọng Zun ngắn gọn nhưng KHÔNG được né, "
             "KHÔNG chế số liệu, KHÔNG trả lời random hay đổi chủ đề. Nếu là bài tính thì tính ra kết quả "
-            "cụ thể. Nếu thật sự không chắc thì nói thẳng 't không chắc' chứ đừng bịa."
+            "cụ thể. Nếu thật sự không chắc thì nói thẳng 't không chắc' chứ đừng bịa. Hỏi nghĩa một từ lóng / từ viết "
+            "tắt / tên riêng mà m không biết chắc thì nói là chưa nghe bao giờ và hỏi lại nó là gì, CẤM tự chế ra nghĩa."
         )
     if is_owner_chat:
         # Boss hỏi là trả lời tuyệt đối, đè lên mọi rule cà khịa/né phía trên.
@@ -5109,7 +5314,7 @@ async def ai_chat(gid, key, prompt, extra_context="", user_name="", image_blocks
             "\n[Trò nối từ đã gỡ khỏi Zun, không chơi được nữa. Ai rủ chơi hay hỏi về nối từ thì nói thật là "
             "boss gỡ trò đó rồi, bằng giọng của Zun; KHÔNG giả vờ mở ván, không tự nối từ.]"
         )
-    serious = code_mode or help_mode or factual or bool(image_blocks) or bool(server_block) or bool(
+    serious = code_mode or help_mode or factual or asked_task or bool(image_blocks) or bool(server_block) or bool(
         extra_context and "[Nội dung file" in extra_context
     )
     if not serious and not is_vip_chat and not is_respected:
@@ -5117,6 +5322,8 @@ async def ai_chat(gid, key, prompt, extra_context="", user_name="", image_blocks
     short_talk = not code_mode and not help_mode and not is_girlfriend and not is_respected
     if short_talk:
         chat_rule += SHORT_TALK_RULE
+    if asked_task:
+        chat_rule += TASK_NOTE
     # Trí nhớ + xưng hô riêng về người đang nhắn; đuôi hội thoại cũ chỉ đưa khi memory phiên này còn trống.
     person_block = person_context(key[1], include_tail=not memory[key])
     if person_block:
@@ -5125,6 +5332,7 @@ async def ai_chat(gid, key, prompt, extra_context="", user_name="", image_blocks
         address = addressing_rule(key[1])
         if address:
             chat_rule += "\n" + address
+    about_ids = list(about_ids) + [rid for rid in named_respected(prompt, key[1]) if rid not in about_ids]
     about_block = about_people_context(about_ids, skip_id=key[1])
     if SHUNNED_NAME_RE.search(prompt or "") and SHUNNED_NOTE not in about_block:
         about_block = (about_block + "\n" + SHUNNED_NOTE).strip()
@@ -5269,6 +5477,11 @@ async def ai_chat(gid, key, prompt, extra_context="", user_name="", image_blocks
     context_parts = [part for part in (recent_context, extra_context) if part]
     speaker = "Nấm" if is_girlfriend else (user_name or "user")
     context_parts.append(f"[Câu {speaker} vừa nói với Zun]\n{prompt}")
+    if asked_task:
+        context_parts.append(
+            "[Nhắc Zun: nếu câu trên là nhờ làm một thứ (thơ, đoán, gợi ý, đặt tên...) thì viết luôn kết quả ra đây, "
+            "không từ chối, không bảo người ta tự làm.]"
+        )
     content = "\n\n".join(context_parts)
     if image_blocks:
         user_content = list(image_blocks) + [{"type": "text", "text": content}]
@@ -5378,6 +5591,7 @@ async def ai_chat(gid, key, prompt, extra_context="", user_name="", image_blocks
         technical=code_mode or is_technical_prompt(prompt) or bool(extra_context and "[Nội dung file" in extra_context),
         casual=not serious and not is_vip_chat and not is_respected and lazy_level(gid) > 0,
         keep_lines=is_girlfriend,
+        poem=asked_task,
     )
     if short_talk and not serious and not extra_context:
         answer = trim_small_talk(answer)             # chuyện phiếm: không để câu dài hai ba vế
@@ -5420,6 +5634,7 @@ async def ai_chat(gid, key, prompt, extra_context="", user_name="", image_blocks
             answer = randomize_sao(answer)
     if not code_mode:
         answer = keep_their_words(prompt, answer)
+        answer = fix_name_mixup(key[1], prompt, answer)
     memory[key].append({"role": "user", "content": prompt[:2000]})
     memory_limit = 4000 if code_mode else 2000
     memory[key].append({"role": "assistant", "content": answer[:memory_limit]})
@@ -5825,7 +6040,7 @@ async def on_message(message):
         )
         return
 
-    remember_channel_message(message.channel.id, message.author.display_name, content)
+    remember_channel_message(message.channel.id, speak_name(message.author), content)
 
     is_ask = bool(re.match(r"^!ask(?:\s|$)", content, re.IGNORECASE))
     mentioned = bot.user in message.mentions
@@ -5906,6 +6121,12 @@ async def on_message(message):
     # được ghi vào sổ. Áp cho cả boss và Nấm (bỏ kiểu "gọi 1 lần rồi nói gì cũng rep").
     if not (is_ask or mentioned or reply_to_bot or prefix_moderation):
         return
+
+    # Ai nói tên thật ("tui tên huy") thì nhớ ngay trước khi trả lời, để câu này đã gọi đúng tên.
+    try:
+        learn_names_from_message(message, content)
+    except Exception as exc:
+        log.warning("Nhớ tên thật lỗi (%s)", type(exc).__name__)
 
     # GIẬN: đang bơ ai thì lơ hẳn tin của người đó, không gọi AI; chỉ khi họ lên tiếng xin lỗi / làm hoà
     # mới đọc lại (nhận hay đuổi là do Zun tự xét). Boss và Nấm không bao giờ bị bơ.
@@ -6084,7 +6305,7 @@ async def on_message(message):
         image_blocks or message.attachments or is_code_request(prompt)
         or is_help_or_command_question(prompt) or is_factual_question(prompt)
         or len(prompt) > 220 or (message.guild is not None and is_server_question(prompt))
-        or role_note
+        or role_note or is_task_request(prompt)
     )
     # Đang giận thì không thả emoji / than lười: phải trả lời lạnh hoặc bơ cho ra giận.
     rude_hint = message.author.id not in VIP_IDS and bool(RUDE_HINT_RE.search(prompt or ""))
@@ -6135,7 +6356,7 @@ async def on_message(message):
     # Ngữ cảnh: tin nhắn đang được reply, kể cả khi reply người khác.
     extra = ""
     if ref and ref.content:
-        ref_name = "Zun" if bot.user and ref.author.id == bot.user.id else ref.author.display_name
+        ref_name = "Zun" if bot.user and ref.author.id == bot.user.id else speak_name(ref.author)
         extra = f"[Tin nhắn đang được reply, của {ref_name}]: {ref.content[:1500]}"
     if role_note:
         extra = (extra + "\n\n" + role_note).strip()
