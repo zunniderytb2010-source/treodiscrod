@@ -826,6 +826,7 @@ def _people_payload():
         "boss_talk_done": dict(_owner_talk_done),
         "asks": zun_asks,
         "nicks": nick_history,
+        "reminders": reminders,
     }
 
 
@@ -867,6 +868,7 @@ def _apply_people_payload(raw, merge=False):
                         entry[str(asked_uid)] = max(entry.get(str(asked_uid), 0), int(ts))
                     except (TypeError, ValueError):
                         continue
+    load_reminders(raw.get("reminders"))
     nicks = raw.get("nicks") if isinstance(raw.get("nicks"), dict) else {}
     for nick_key, olds in nicks.items():
         if isinstance(olds, list) and not nick_history.get(str(nick_key)):
@@ -3239,6 +3241,971 @@ async def human_mod_line(message, prompt, done, fallback, rule=None, label="Zun 
     return fallback
 
 
+# ==================== KỸ NĂNG THÊM: NHẮC VIỆC, TÌM TIN CŨ, TIN THOẠI, VẼ ẢNH, GIF, EMOJI SERVER ====================
+# Mấy việc này bot tự làm bằng code (không tốn lượt AI để hiểu lệnh); AI chỉ dùng để nói 1 câu cho ra giọng người.
+SKILL_VOICE_RULE = (
+    "[Zun vừa làm (hoặc không làm được) một việc người đang nhắn nhờ. Chuyện THẬT ghi ở cuối tin. Giờ nhắn đúng 1 câu ngắn "
+    "như người bình thường đang chat, đúng xưng hô với người đó. GIỮ NGUYÊN giờ giấc, con số, tên việc ghi ở cuối tin, không "
+    "đổi, không thêm bớt. Không giọng thông báo, không 'thành công', không dấu tích, không liệt kê, không thuật ngữ máy "
+    "(API, quota, mã lỗi...). Việc chưa làm được thì nói thẳng là chưa được và vì sao, không hứa suông.]"
+)
+
+
+async def skill_line(message, prompt, done, fallback, label="Zun vừa làm xong thật", any_of=()):
+    """1 câu giọng người sau khi làm việc. any_of: câu phải chứa ít nhất 1 mẩu này (giờ, con số), không thì dùng câu chắc ăn."""
+    line = await human_mod_line(message, prompt, done, fallback, rule=SKILL_VOICE_RULE, label=label)
+    low = line.lower()
+    if any_of and not any(str(piece).lower() in low for piece in any_of):
+        return fallback
+    return line
+
+
+def _nfc_low(text):
+    return unicodedata.normalize("NFC", text or "").lower()
+
+
+# ---------- Nhắc việc ----------
+REMIND_MAX_PER_USER = 8
+REMIND_MAX_TOTAL = 300
+REMIND_MAX_AHEAD = 90 * 86400
+REMIND_MIN_AHEAD = 10
+REMIND_TEXT_CHARS = 200
+REMIND_DROP_LATE = 3 * 86400            # bot nghỉ quá lâu, lời nhắc trễ hơn 3 ngày thì bỏ
+REMIND_PENDING_SECONDS = 180
+reminders = []                          # {"t" giờ nhắc, "u" nhắc ai, "by" ai dặn, "c" kênh, "g" server, "x" việc, "at" lúc dặn}
+_remind_pending = {}                    # (kênh, người) -> (lúc hỏi, việc, id người được nhắc): đã nhờ nhắc mà chưa nói giờ
+
+_RM_NUM = r"\d{1,3}(?:[.,]\d)?|một|mot|hai|ba|bốn|năm|mười|muoi|nửa|nua|vài"
+_RM_NUMWORD = {"một": 1, "mot": 1, "hai": 2, "ba": 3, "bốn": 4, "năm": 5, "mười": 10, "muoi": 10, "nửa": 0.5, "nua": 0.5, "vài": 3}
+_RM_UNIT = r"gi[aâ]y|ph[uú]t|ph|p|gi[oờ]|ti[eế]ng|h|ng[aà]y|tu[aầ]n|s"
+_RM_PERIOD = r"s[aá]ng|tr[uư]a|chi[eề]u|t[oố]i|[dđ][eê]m|khuya"
+_RM_REL_A = re.compile(
+    rf"(?<!\w)(?:(?:sau|trong|kho[aả]ng|t[aầ]m)\s+)?({_RM_NUM})\s*({_RM_UNIT})"
+    rf"(?:\s*(\d{{1,2}})\s*(?:ph[uú]t|ph|p))?(?:\s*(r[uư][oỡ]i))?\s*(?:n[uữ]a|sau)(?!\w)"
+)
+_RM_REL_B = re.compile(
+    rf"(?<!\w)(?:sau|trong)\s+({_RM_NUM})\s*(gi[aâ]y|ph[uú]t|ph|p|ti[eế]ng|ng[aà]y|tu[aầ]n)(?:\s*(r[uư][oỡ]i))?(?!\w)"
+)
+_RM_CLOCK = re.compile(
+    r"(?<![\w:/.])(\d{1,2})\s*(?:(?:h|g|gi[oờ])\s*(\d{1,2})?(?:\s*(?:ph[uú]t|ph|p))?|:(\d{2}))"
+    r"(?:\s*(r[uư][oỡ]i))?(?:\s*k[eé]m\s*(\d{1,2}))?(?![\w/])"
+)
+_RM_CLOCK_HALF = re.compile(rf"(?<![\w:/.])(\d{{1,2}})\s*r[uư][oỡ]i(?=\s*(?:{_RM_PERIOD})(?!\w))")
+_RM_PERIOD_AFTER = re.compile(rf"\s*({_RM_PERIOD}|am|pm)(?!\w)")
+_RM_PERIOD_BEFORE = re.compile(
+    rf"(?<!\w)({_RM_PERIOD})(?:\s+(?:nay|mai|m[oố]t))?(?:\s+(?:l[uú]c|v[aà]o|kho[aả]ng|t[aầ]m))?\s*$"
+)
+_RM_PERIOD_DAY = re.compile(rf"(?<!\w)({_RM_PERIOD})\s+(?:nay|mai|m[oố]t)(?!\w)")
+_RM_SELF = r"(?:t|tao|t[oô]i|m[iì]nh|tui|t[oớ]|em|anh|ch[iị]|me)"
+_RM_ASK_OK = re.compile(rf"^(?:\W*(?:[eêơ]i?|zun|m|m[aà]y|b[aạ]n|nh[oớ]|h[aã]y|nh[oờ]|l[aá]t|t[ií]|ch[uú]t)(?!\w))*\W*(?:nh[aắ]c(?:\s+nh[oở])?|remind)\s+(?:(?:cho|gi[uú]p|h[oộ])\s+)?(?:{_RM_SELF}(?!\w)|<@)")
+_RM_QUESTION = re.compile(r"(?<!\w)(?:g[iì]|j|sao|ch[uư]a)\W*$")
+_RM_DAY = re.compile(r"(?<!\w)(ng[aà]y\s+mai|ng[aà]y\s+m[oố]t|ng[aà]y\s+kia|h[oô]m\s+nay|mai|mốt)(?!\w)")
+_RM_DATE = re.compile(r"(?<![\w/])(?:ng[aà]y\s+)?(\d{1,2})/(\d{1,2})(?:/(\d{2,4}))?(?![\w/])")
+_RM_WEEKDAY = re.compile(
+    r"(?<!\w)(?:th[uứ]\s*(hai|ba|t[uư]|n[aă]m|s[aá]u|b[aả]y|[2-7])|(ch[uủ]\s*nh[aậ]t|cn))(?:\s+(tu[aầ]n\s+sau|tu[aầ]n\s+t[oớ]i))?(?!\w)"
+)
+_RM_WEEKDAY_MAP = {"hai": 0, "2": 0, "ba": 1, "3": 1, "tư": 2, "tu": 2, "4": 2, "năm": 3, "nam": 3, "5": 3,
+                   "sáu": 4, "sau": 4, "6": 4, "bảy": 5, "bay": 5, "7": 5}
+_RM_NOISE = re.compile(rf"(?<!\w)(?:(?:{_RM_PERIOD})\s+nay|l[uú]c|v[aà]o\s+l[uú]c)(?!\w)")
+_RM_TRIG = re.compile(
+    r"(?<!\w)(?:nh[aắ]c(?:\s+nh[oở])?|remind|h[eẹ]n\s+gi[oờ]|[dđ][aặ]t\s+(?:l[iị]ch\s+)?nh[aắ]c|b[aá]o\s+th[uứ]c"
+    r"|(?:g[oọ]i|k[eê]u|[dđ][aá]nh\s+th[uứ]c)\s+(?:t|tao|t[oô]i|m[iì]nh|tui|t[oớ]|em|anh|ch[iị])\s+d[aậ]y)(?!\w)"
+)
+_RM_NOT = re.compile(
+    r"(?<!\w)nh[aắ]c\s+(?:l[aạ]i|t[oớ]i|[dđ][eế]n|chi|g[iì]|j|ho[aà]i|m[aã]i)(?!\w)"
+    r"|(?<!\w)(?:[dđ][uừ]ng|kh[oỏ]i|kh[oô]ng|ko|k|ch[aả])\s+(?:c[aầ]n\s+)?nh[aắ]c(?!\w)"
+)
+_RM_CANCEL = re.compile(
+    r"(?<!\w)(?:hu[yỷ]|h[uủ]y|xo[aá]|x[oó]a|b[oỏ]|th[oô]i|kh[oỏ]i|[dđ][uừ]ng)\s+(?:c[aá]i\s+|h[eế]t\s+|l[oờ]i\s+|c[aầ]n\s+|m[aấ]y\s+)*"
+    r"(?:nh[aắ]c|h[eẹ]n\s+gi[oờ]|b[aá]o\s+th[uứ]c)(?!\w)"
+)
+_RM_LIST = re.compile(
+    r"(?<!\w)(?:c[oó]|xem|coi|li[eệ]t\s+k[eê]|[dđ]ang|c[oò]n)\s+(?:nh[uữ]ng\s+|c[aá]c\s+|m[aấ]y\s+|h[eẹ]n\s+)*(?:l[oờ]i\s+)?nh[aắ]c\s+(?:g[iì]|j|n[aà]o|vi[eệ]c)"
+    r"|(?<!\w)danh\s+s[aá]ch\s+(?:l[oờ]i\s+)?nh[aắ]c(?!\w)"
+)
+_RM_HEAD = re.compile(
+    r"^(?:(?:cho|gi[uú]p|h[oộ]|gi[uù]m|d[uù]m)\s+)?(?:(?:t|tao|t[oô]i|m[iì]nh|tui|t[oớ]|em|anh|ch[iị]|me)(?!\w)\s*)?"
+)
+_RM_LEAD_FILL = re.compile(r"^(?:(?:l[uú]c|v[aà]o|l[aà]|nh[oớ]|r[aằ]ng|vi[eệ]c|chuy[eệ]n|th[iì]|ph[aả]i)(?!\w)[\s,.:;!-]*)+")
+_RM_TAIL_FILL = re.compile(
+    r"(?:[\s,.:;!?-]*(?<!\w)(?:nh[eé]|nha|nh[aá]|nhen|[dđ]i|v[oớ]i|gi[uú]p|h[oộ]|gi[uù]m|d[uù]m|[dđ][uư][oợ]c\s+kh[oô]ng|[dđ]c\s+k(?:o|h[oô]ng)?"
+    r"|ok|[aạ]|n[eè]|l[uú]c|v[aà]o|kho[aả]ng|t[aầ]m|l[aà]|nh[aắ]c)(?!\w))+[\s,.:;!?-]*$"
+)
+
+
+def _rm_number(raw):
+    raw = raw.replace(",", ".")
+    if raw in _RM_NUMWORD:
+        return _RM_NUMWORD[raw]
+    try:
+        return float(raw)
+    except ValueError:
+        return 0
+
+
+def _rm_unit_seconds(unit):
+    unit = unit[:2]
+    if unit in ("gi",):                       # giây / giờ: phân biệt bằng chữ thứ ba, xử ở nơi gọi
+        return 0
+    return {"ph": 60, "p": 60, "ti": 3600, "h": 3600, "ng": 86400, "tu": 604800, "s": 1}.get(unit, 0)
+
+
+def _rm_seconds(number, unit):
+    unit = unit.strip()
+    if unit.startswith("gi"):
+        per = 1 if re.match(r"gi[aâ]y", unit) else 3600
+    else:
+        per = _rm_unit_seconds(unit)
+    return number * per, per
+
+
+def _rm_span_text(seconds):
+    seconds = int(round(seconds))
+    if seconds < 60:
+        return f"{seconds} giây"
+    if seconds < 3600:
+        return f"{seconds // 60} phút" + (f" {seconds % 60} giây" if seconds % 60 else "")
+    if seconds < 86400:
+        return f"{seconds // 3600} tiếng" + (f" {seconds % 3600 // 60} phút" if seconds % 3600 >= 60 else "")
+    return f"{seconds // 86400} ngày" + (f" {seconds % 86400 // 3600} tiếng" if seconds % 86400 >= 3600 else "")
+
+
+def _rm_day_label(due, now):
+    days = (_vn(due).date() - _vn(now).date()).days
+    if days == 0:
+        return "hôm nay"
+    if days == 1:
+        return "ngày mai"
+    return _vn(due).strftime("ngày %d/%m")
+
+
+def parse_when(text, now=None):
+    """Đọc giờ hẹn trong câu tiếng Việt. Trả {"due", "label", "tokens", "spans"} hoặc None nếu không có giờ rõ ràng.
+
+    Hiểu: "10 phút nữa", "sau nửa tiếng", "1 tiếng rưỡi nữa", "8h tối", "20:30", "7 rưỡi sáng mai", "mai 6h", "25/12 9h",
+    "thứ 7 8h". Chỉ có ngày / buổi mà không có giờ ("tối mai") thì coi như chưa rõ giờ.
+    """
+    now = time.time() if now is None else now
+    low = _nfc_low(text)
+    rel = _RM_REL_A.search(low)
+    if rel:
+        number = _rm_number(rel.group(1))
+        seconds, per = _rm_seconds(number, rel.group(2))
+        if rel.group(3) and per >= 3600:
+            seconds += int(rel.group(3)) * 60
+        if rel.group(4):
+            seconds += per / 2
+    else:
+        rel = _RM_REL_B.search(low)
+        if rel:
+            number = _rm_number(rel.group(1))
+            seconds, per = _rm_seconds(number, rel.group(2))
+            if rel.group(3):
+                seconds += per / 2
+    if rel and seconds > 0:
+        due = now + seconds
+        span = _rm_span_text(seconds)
+        return {
+            "due": due, "label": f"{span} nữa (lúc {_hm(due)})", "spans": [rel.span()],
+            "tokens": [span.split()[0], _vn(due).strftime("%H:%M"), f"{_vn(due).hour}h"],
+        }
+
+    clock = _RM_CLOCK.search(low)
+    half = None
+    if clock is None:
+        half = _RM_CLOCK_HALF.search(low)
+        if half is None:
+            return None
+    spans = []
+    if clock is not None:
+        hour = int(clock.group(1))
+        minute = int(clock.group(2) or clock.group(3) or 0)
+        if clock.group(4):
+            minute = 30
+        if clock.group(5):
+            hour, minute = hour - 1, 60 - int(clock.group(5))
+        start, end = clock.span()
+    else:
+        hour, minute = int(half.group(1)), 30
+        start, end = half.span()
+    if not (0 <= hour <= 24 and 0 <= minute < 60):
+        return None
+    spans.append((start, end))
+    period = ""
+    after = _RM_PERIOD_AFTER.match(low, end)
+    if after:
+        period = after.group(1)
+        spans.append(after.span())
+    else:
+        before = _RM_PERIOD_BEFORE.search(low[:start]) or _RM_PERIOD_DAY.search(low)
+        if before:
+            period = before.group(1)
+            spans.append((before.start(), before.start(1) + len(period)))
+    period = norm_vn(period)
+    day_shift = 0
+    if period in ("chieu", "toi", "pm") and hour < 12:
+        hour += 12
+    elif period == "toi" and hour == 12:
+        hour, day_shift = 0, 1
+    elif period == "trua" and hour <= 2:
+        hour += 12
+    elif period in ("dem", "khuya"):
+        if hour == 12:
+            hour, day_shift = 0, 1
+        elif 5 <= hour < 12:
+            hour += 12
+    elif period in ("sang", "am") and hour == 12:
+        hour = 0
+    if hour == 24:
+        hour, day_shift = 0, 1
+
+    today = _vn(now).replace(hour=0, minute=0, second=0, microsecond=0)
+    base = None
+    day = _RM_DAY.search(low)
+    date = _RM_DATE.search(low)
+    weekday = _RM_WEEKDAY.search(low)
+    if date:
+        try:
+            year = int(date.group(3) or today.year)
+            year += 2000 if year < 100 else 0
+            base = today.replace(year=year, month=int(date.group(2)), day=int(date.group(1)))
+            if not date.group(3) and base < today:
+                base = base.replace(year=year + 1)
+        except ValueError:
+            return None
+        spans.append(date.span())
+    elif day:
+        word = norm_vn(day.group(1))
+        base = today + datetime.timedelta(days=1 if word.endswith("mai") else 0 if word.endswith("nay") else 2)
+        spans.append(day.span())
+    elif weekday:
+        want = 6 if weekday.group(2) else _RM_WEEKDAY_MAP.get(weekday.group(1), 0)
+        ahead = (want - today.weekday()) % 7
+        if weekday.group(3) and ahead < 7 - today.weekday():
+            ahead += 7
+        base = today + datetime.timedelta(days=ahead)
+        spans.append(weekday.span())
+
+    def at(day_start, hour_value):
+        return (day_start + datetime.timedelta(days=day_shift, hours=hour_value, minutes=minute)).timestamp()
+
+    if base is not None:
+        if not period and 1 <= hour <= 5:
+            hour += 12                               # "mai 3h" là 3 giờ chiều, ít ai hẹn 3 giờ sáng mà không nói
+        due = at(base, hour)
+        if weekday and not date and not day and due <= now:
+            due = at(base + datetime.timedelta(days=7), hour)
+    elif period:
+        due = at(today, hour)
+        if due <= now:
+            due = at(today + datetime.timedelta(days=1), hour)
+    else:
+        tries = [hour] if hour > 12 or hour == 0 else [hour, hour + 12]
+        due = next((at(today, h) for h in tries if at(today, h) > now), None)
+        if due is None:
+            due = at(today + datetime.timedelta(days=1), hour)
+    for noise in _RM_NOISE.finditer(low):
+        spans.append(noise.span())
+    stamp = _vn(due)
+    h24, h12 = stamp.hour, stamp.hour % 12 or 12
+    tokens = []
+    for value in {h24, h12}:
+        tokens += [f"{value}h", f"{value}:", f"{value} giờ", f"{value}g", f"{value} rưỡi", f"{value:02d}:"]
+    return {"due": due, "label": f"{stamp.strftime('%H:%M')} {_rm_day_label(due, now)}", "tokens": tokens, "spans": spans}
+
+
+def _rm_cut(text, spans):
+    """Bỏ các đoạn [a, b) khỏi câu."""
+    out, last = [], 0
+    for start, end in sorted(spans):
+        if start > last:
+            out.append(text[last:start])
+        last = max(last, end)
+    out.append(text[last:])
+    return " ".join(part for part in out if part.strip())
+
+
+def _rm_clean(piece):
+    piece = re.sub(r"<@[!&]?\d+>", " ", piece)
+    piece = re.sub(r"\s+", " ", piece).strip(" ,.:;!?-")
+    for _ in range(3):
+        before = piece
+        match = _RM_LEAD_FILL.match(piece.lower())
+        if match:
+            piece = piece[match.end():]
+        tail = _RM_TAIL_FILL.search(piece.lower())
+        if tail:
+            piece = piece[:tail.start()]
+        piece = piece.strip(" ,.:;!?-")
+        if piece == before:
+            break
+    return piece[:REMIND_TEXT_CHARS]
+
+
+def remind_text_from(prompt, spans):
+    """Việc cần nhắc: câu gốc bỏ giờ, bỏ chữ 'nhắc t', bỏ mấy chữ đệm đầu đuôi."""
+    raw = unicodedata.normalize("NFC", prompt or "")
+    rest = _rm_cut(raw, spans)
+    trig = _RM_TRIG.search(rest.lower())
+    if trig is None:
+        return _rm_clean(rest)
+    before, after = rest[:trig.start()], rest[trig.end():].lstrip()
+    head = _RM_HEAD.match(after.lower())
+    after = after[head.end():] if head else after
+    woke = re.search(r"d[aậ]y\s*$", trig.group(0).lower())
+    after, before = _rm_clean(after), _rm_clean(re.sub(r"^(?:\W*(?:[eêơ]i?|zun|n[aà]y)(?!\w))+\W*", "", before, flags=re.IGNORECASE))
+    text = after if re.search(r"\w", after) else before
+    return text or ("dậy" if woke else "")
+
+
+def remind_intent(prompt, message, now=None):
+    """Câu này có phải chuyện nhắc việc không. Trả dict kind = set / ask / cancel / list, hoặc None."""
+    low = _nfc_low(prompt)
+    if not low:
+        return None
+    author = message.author
+    if _RM_LIST.search(low):
+        return {"kind": "list"}
+    if _RM_CANCEL.search(low):
+        return {"kind": "cancel"} if any(r["u"] == author.id or r["by"] == author.id for r in reminders) else None
+    key = (message.channel.id, author.id)
+    trig = _RM_TRIG.search(low)
+    if trig is None or _RM_NOT.search(low):
+        pending = _remind_pending.get(key)
+        if pending and (now or time.time()) - pending[0] < REMIND_PENDING_SECONDS and len(low.split()) <= 8:
+            when = parse_when(prompt, now)
+            if when:
+                _remind_pending.pop(key, None)
+                return {"kind": "set", "when": when, "text": pending[1], "target": pending[2]}
+        return None
+    if _RM_QUESTION.search(low):
+        return None                                   # "m nhắc t cái gì", "nhắc chưa": đang hỏi, không phải nhờ
+    target = author.id
+    others = [u for u in message.mentions if not u.bot and u.id != author.id]
+    if others and can_command(author):
+        target = others[0].id
+    when = parse_when(prompt, now)
+    if when is None:
+        text = remind_text_from(prompt, [])
+        if not re.search(r"\w", text) or not _RM_ASK_OK.search(low) or "?" in low:
+            return None
+        return {"kind": "ask", "text": text, "target": target}
+    return {"kind": "set", "when": when, "text": remind_text_from(prompt, when["spans"]), "target": target}
+
+
+def add_reminder(message, target_id, due, text):
+    global _people_dirty
+    item = {
+        "t": int(due), "u": int(target_id), "by": message.author.id, "c": message.channel.id,
+        "g": message.guild.id if message.guild else 0, "x": (text or "")[:REMIND_TEXT_CHARS], "at": int(time.time()),
+    }
+    reminders.append(item)
+    reminders.sort(key=lambda r: r["t"])
+    _people_dirty = True
+    return item
+
+
+def _clean_reminder(value):
+    try:
+        item = {name: int(value[name]) for name in ("t", "u", "by", "c", "g", "at")}
+    except (KeyError, TypeError, ValueError):
+        return None
+    item["x"] = str(value.get("x") or "")[:REMIND_TEXT_CHARS]
+    return item
+
+
+def load_reminders(raw):
+    """Nạp lời nhắc từ file / backup, không nhân đôi cái đã có."""
+    have = {(r["t"], r["u"], r["x"]) for r in reminders}
+    for value in raw if isinstance(raw, list) else ():
+        item = _clean_reminder(value) if isinstance(value, dict) else None
+        if item and (item["t"], item["u"], item["x"]) not in have and len(reminders) < REMIND_MAX_TOTAL:
+            reminders.append(item)
+            have.add((item["t"], item["u"], item["x"]))
+    reminders.sort(key=lambda r: r["t"])
+
+
+async def remind_line(item, late):
+    """Câu Zun nói lúc tới giờ. AI lỗi / hết lượt thì nói thẳng việc cần nhắc."""
+    uid, text = item["u"], item["x"]
+    fallback = (f"tới giờ {text} rồi kìa" if text else "tới giờ m hẹn rồi kìa")
+    if uid in RESPECTED:
+        fallback = f"tới giờ {text} rồi {RESPECTED[uid][1]} ơi" if text else f"tới giờ {RESPECTED[uid][1]} hẹn rồi ạ"
+    if not (gemini_keys_available() or (uid in VIP_IDS and ZAI_API_KEY)):
+        return fallback
+    record = get_person(uid, create=False)
+    name = (record or {}).get("name") or "người đó"
+    by = "chính người đó" if item["by"] == uid else ((get_person(item["by"], create=False) or {}).get("name") or "người khác")
+    rule = (
+        f"[Tới giờ Zun đã hứa nhắc {name}. Việc cần nhắc: \"{text or 'không ghi rõ, chỉ hẹn giờ'}\" ({by} dặn lúc {_hm(item['at'])}). "
+        "Nhắn đúng 1 câu ngắn như bạn bè nhắc nhau, đúng xưng hô, nói rõ việc cần làm bằng chính lời trong ngoặc kép. "
+        "Không giọng thông báo, không 'đã đến giờ nhắc nhở', không dấu tích, không tự thêm việc khác."
+        + (f" Zun nhắc TRỄ khoảng {_rm_span_text(late)} vì lúc đó Zun đang nghỉ: nói thật là nhắc trễ." if late > 600 else "")
+        + "]"
+    )
+    person_rule = respect_rule(uid) if uid in RESPECTED else addressing_rule(uid)
+    try:
+        raw = await _claude(
+            [
+                {"role": "system", "content": build_system(item["g"] or item["c"], girlfriend=uid == GIRLFRIEND_ID)
+                 + "\n\n" + rule + ("\n\n" + person_rule if person_rule else "")},
+                {"role": "user", "content": f"[Tới giờ rồi, Zun nhắc {name}]"},
+            ],
+            max_tokens=80, temperature=0.9, owner=uid in VIP_IDS, zai_model=ZAI_CHAT_MODEL,
+        )
+        line = _ANY_TAG_RE.sub("", clean_answer(raw) or "").replace("✅", "").strip()
+        line = (line.splitlines() or [""])[0].strip()[:300]
+        if line:
+            return line
+    except Exception as exc:
+        log.warning("Câu nhắc việc lỗi (%s), nói thẳng việc cần nhắc", type(exc).__name__)
+    return fallback
+
+
+async def fire_reminder(item):
+    late = time.time() - item["t"]
+    line = await remind_line(item, late)
+    content = f"<@{item['u']}> {line}"[:2000]
+    allowed = discord.AllowedMentions(everyone=False, roles=False, users=[discord.Object(id=item["u"])])
+    channel = bot.get_channel(item["c"])
+    try:
+        if channel is None:
+            raise LookupError("kênh không còn")
+        await channel.send(content, allowed_mentions=allowed)
+        remember_channel_message(item["c"], "Zun", content)
+        log.info("Nhắc việc cho %s ở #%s: %r", item["u"], channel, line[:200])
+        return
+    except (discord.HTTPException, LookupError) as exc:
+        log.info("Không nhắc được ở kênh cũ (%s), thử nhắn riêng", type(exc).__name__)
+    try:
+        user = bot.get_user(item["u"]) or await bot.fetch_user(item["u"])
+        await user.send(line[:2000])
+        log.info("Nhắc việc cho %s qua tin nhắn riêng: %r", item["u"], line[:200])
+    except Exception as exc:
+        log.warning("Nhắc việc cho %s thất bại (%s)", item["u"], type(exc).__name__)
+
+
+async def reminder_loop():
+    global _people_dirty
+    while not bot.is_closed():
+        await asyncio.sleep(5)
+        now = time.time()
+        due = [r for r in reminders if r["t"] <= now]
+        if not due:
+            continue
+        for item in due:
+            reminders.remove(item)
+        _people_dirty = True
+        for item in due:
+            if now - item["t"] > REMIND_DROP_LATE:
+                log.info("Bỏ lời nhắc trễ quá %s ngày của %s", REMIND_DROP_LATE // 86400, item["u"])
+                continue
+            try:
+                await fire_reminder(item)
+            except Exception as exc:
+                log.warning("Vòng nhắc việc lỗi (%s)", type(exc).__name__)
+
+
+async def handle_reminder(message, prompt, intent):
+    """Làm việc nhắc theo intent. Trả (đã trả lời xong?, ghi chú thêm cho câu chat)."""
+    global _people_dirty
+    author = message.author
+    kind = intent["kind"]
+    mine = [r for r in reminders if r["u"] == author.id or r["by"] == author.id]
+    if kind == "list":
+        if not mine:
+            return False, "[Người này hỏi Zun đang hẹn nhắc gì. Sự thật: Zun CHƯA hẹn nhắc người này việc gì. Nói đúng vậy, 1 câu.]"
+        lines = [f"`{_vn(r['t']).strftime('%H:%M %d/%m')}` {r['x'] or '(chỉ hẹn giờ)'}"
+                 + (f" (nhắc <@{r['u']}>)" if r["u"] != author.id else "") for r in mine[:REMIND_MAX_PER_USER]]
+        await message.reply("\n".join(lines)[:2000], mention_author=False, allowed_mentions=discord.AllowedMentions.none())
+        return True, ""
+    if kind == "cancel":
+        for item in mine:
+            reminders.remove(item)
+        _people_dirty = True
+        done = f"đã bỏ {len(mine)} lời nhắc đang hẹn của người này: " + "; ".join((r["x"] or "chỉ hẹn giờ")[:60] for r in mine[:4])
+        await send_reply(message, await skill_line(message, prompt, done, "bỏ rồi, khỏi nhắc nữa"))
+        return True, ""
+    if kind == "ask":
+        _remind_pending[(message.channel.id, author.id)] = (time.time(), intent["text"], intent["target"])
+        return False, (
+            f"[Có vẻ người này nhờ Zun nhắc việc \"{intent['text'][:120]}\" mà CHƯA nói mấy giờ. Zun hẹn giờ nhắc được thật, chỉ thiếu giờ: "
+            "nếu đúng là nhờ nhắc thì hỏi lại đúng 1 câu ngắn là nhắc lúc mấy giờ, không nói là đã hẹn, không tự đoán giờ. "
+            "Nếu câu không phải nhờ nhắc thì trả lời bình thường.]"
+        )
+    when, target = intent["when"], intent["target"]
+    ahead = when["due"] - time.time()
+    if ahead < REMIND_MIN_AHEAD or ahead > REMIND_MAX_AHEAD:
+        why = "giờ đó sát quá, chưa kịp hẹn" if ahead < REMIND_MIN_AHEAD else f"xa quá, Zun chỉ hẹn được trong {REMIND_MAX_AHEAD // 86400} ngày tới"
+        await send_reply(message, await skill_line(message, prompt, f"không hẹn nhắc được: {why}", "giờ đó t không hẹn được",
+                                                   label="Zun KHÔNG làm được"))
+        return True, ""
+    if sum(1 for r in reminders if r["by"] == author.id) >= REMIND_MAX_PER_USER or len(reminders) >= REMIND_MAX_TOTAL:
+        await send_reply(message, await skill_line(
+            message, prompt, f"không hẹn thêm được: người này đang có sẵn {REMIND_MAX_PER_USER} lời nhắc, phải bỏ bớt (nói 'huỷ nhắc')",
+            "m hẹn nhiều quá rồi, huỷ bớt đi", label="Zun KHÔNG làm được"))
+        return True, ""
+    item = add_reminder(message, target, when["due"], intent["text"])
+    who = "người này" if target == author.id else f"<@{target}>"
+    done = f"đã hẹn: {when['label']} Zun sẽ nhắc {who}" + (f" việc \"{item['x']}\"" if item["x"] else " (không ghi việc gì, chỉ hẹn giờ)")
+    log.info("Hẹn nhắc: %s dặn, nhắc %s lúc %s: %r", author, target, _vn(item["t"]).strftime("%H:%M %d/%m"), item["x"][:120])
+    fallback = f"ok {when['label']} t nhắc"
+    await send_reply(message, await skill_line(message, prompt, done, fallback, any_of=when["tokens"]))
+    return True, ""
+
+
+# ---------- Tìm tin nhắn cũ trong sổ ghi, kèm link nhảy tới tin ----------
+FIND_MAX_RESULTS = 5
+FIND_QUOTE_CHARS = 110
+_FIND_NOUN = r"(?:tin nhan|doan chat|message|msg|cau noi|cau chat|tin cu|tin(?= (?:cua|co|noi|nao|ma|ve|chua|nhac|cu)\b))"
+_FIND_RE = re.compile(
+    r"\b(?:tim|kiem|luc|search)\b(?: (?:lai|giup|ho|gium|dum|cho|t|tao|toi|minh|xem|coi|may|cai|nhung|cac|het|tat|ca|link))* "
+    + _FIND_NOUN
+    + r"|\b(?:tin nhan|tin|cau) nao (?:co|noi|nhac|chua|ghi)\b"
+    + r"|\bai (?:da |vua |tung )?(?:noi|nhan|viet|chat|ghi) (?:chu|tu|cau) "
+)
+_FIND_STOP = set((
+    "tim kiem luc search lai giup ho gium dum cho t tao toi minh tui xem coi may cai nhung cac het tat ca tin nhan cau doan chat "
+    "message msg link nao co chu tu noi ve cua o trong kenh nay ma la da vua hom qua nay ai nhac toi den chua ghi voi di nhe nha cu "
+    "zun oi m ban e a ha the thi va roi j gi day do kia toan bo khi tung viet ong ba anh em no ho day nay luc truoc dum cai"
+).split())
+_FIND_QUOTED = re.compile(r"[\"“”«]([^\"“”«»]{2,80})[\"“”»]|'([^']{2,80})'")
+
+
+def find_request(prompt, message):
+    """Câu này có phải nhờ tìm tin nhắn cũ không. Trả {"phrase", "words", "people", "channels", "day"} hoặc None."""
+    if message.guild is None:
+        return None
+    plain = norm_vn(prompt)
+    if not _FIND_RE.search(plain):
+        return None
+    bot_id = bot.user.id if bot.user else 0
+    people = [u.id for u in message.mentions if u.id != bot_id]
+    channels = [c.id for c in getattr(message, "channel_mentions", ())]
+    if not channels and re.search(r"\b(?:kenh nay|o day|trong nay)\b", plain):
+        channels = [message.channel.id]
+    quoted = _FIND_QUOTED.search(prompt or "")
+    phrase = norm_vn(quoted.group(1) or quoted.group(2)) if quoted else ""
+    words = []
+    if not phrase:
+        bare = re.sub(r"<[@#][!&]?\d+>", " ", prompt or "")
+        for member in message.mentions:
+            bare = bare.replace("@" + member.display_name, " ")
+        words = [w for w in norm_vn(bare).split() if w not in _FIND_STOP and not w.startswith("@") and len(w) >= 2]
+    if not phrase and not words and not people:
+        return None
+    day = 0 if re.search(r"\bhom nay\b", plain) else 1 if re.search(r"\bhom qua\b", plain) else None
+    return {"phrase": phrase, "words": words[:6], "people": people, "channels": channels, "day": day}
+
+
+def find_messages(message, request):
+    """Lục sổ ghi (0 lượt AI). Chỉ lấy tin ở kênh người hỏi xem được, bỏ tin đã xoá và tin của bot. Trả (tin mới nhất trước, tổng)."""
+    guild = message.guild
+    visible = _visible_checker(guild, message.author, message.channel)
+    want_day = None
+    if request["day"] is not None:
+        want_day = (_vn(time.time()) - datetime.timedelta(days=request["day"])).date()
+    hits = []
+    for entry in reversed(server_log.get(guild.id, ())):
+        if entry.get("k") != "m" or entry.get("b") or entry.get("d") or not entry.get("m") or entry.get("m") == message.id:
+            continue
+        if request["people"] and entry.get("u") not in request["people"]:
+            continue
+        if request["channels"] and entry.get("c") not in request["channels"]:
+            continue
+        if want_day is not None and _vn(entry.get("t", 0)).date() != want_day:
+            continue
+        text = norm_vn(entry.get("x") or "")
+        if not text or _FIND_RE.search(text):
+            continue                                  # bỏ chính mấy câu nhờ tìm
+        if request["phrase"]:
+            if request["phrase"] not in text:
+                continue
+        elif request["words"]:
+            parts = text.split()
+            if not all((word in text) if len(word) >= 3 else (word in parts) for word in request["words"]):
+                continue
+        if not visible(entry.get("c")):
+            continue
+        hits.append(entry)
+    return hits[:FIND_MAX_RESULTS], len(hits)
+
+
+def format_found(guild_id, hits, total):
+    lines = []
+    for entry in hits:
+        quote = (entry.get("x") or "").replace("`", "'").replace("\n", " ")
+        quote = quote[:FIND_QUOTE_CHARS] + ("…" if len(quote) > FIND_QUOTE_CHARS else "")
+        link = f"https://discord.com/channels/{guild_id}/{entry.get('c')}/{entry.get('m')}"
+        lines.append(f"`{_vn(entry.get('t', 0)).strftime('%H:%M %d/%m')}` #{entry.get('cn')} **{entry.get('n')}**: {quote} [tới tin](<{link}>)")
+    if total > len(hits):
+        lines.append(f"còn {total - len(hits)} tin cũ hơn nữa")
+    return "\n".join(lines)[:2000]
+
+
+# ---------- Nghe tin thoại / tệp âm thanh ----------
+VOICE_MAX_BYTES = 6 * 1024 * 1024
+VOICE_MAX_SECONDS = 300
+AUDIO_MIME = {
+    ".ogg": "audio/ogg", ".oga": "audio/ogg", ".opus": "audio/ogg", ".mp3": "audio/mp3", ".wav": "audio/wav",
+    ".flac": "audio/flac", ".aac": "audio/aac", ".m4a": "audio/mp4",
+}
+VOICE_PROMPT = (
+    "Chép lại NGUYÊN VĂN lời nói trong đoạn âm thanh này (chủ yếu tiếng Việt, có thể lẫn tiếng Anh). Chỉ trả về lời chép, "
+    "không thêm nhận xét, không dịch. Không có lời nói (chỉ nhạc, tiếng động) thì mô tả ngắn trong ngoặc vuông, ví dụ [tiếng nhạc]. "
+    "Nghe không rõ thì trả về đúng [không nghe rõ]."
+)
+
+
+def audio_mime(att):
+    ext = os.path.splitext((att.filename or "").lower())[1]
+    kind = (getattr(att, "content_type", "") or "").split(";")[0].strip().lower()
+    if getattr(att, "is_voice_message", lambda: False)():
+        return "audio/ogg"
+    if ext in AUDIO_MIME:
+        return AUDIO_MIME[ext]
+    return {"audio/ogg": "audio/ogg", "audio/mpeg": "audio/mp3", "audio/wav": "audio/wav", "audio/x-wav": "audio/wav",
+            "audio/flac": "audio/flac", "audio/aac": "audio/aac", "audio/mp4": "audio/mp4"}.get(kind, "")
+
+
+async def hear_voice(att):
+    """Nghe 1 tin thoại / tệp âm thanh. Trả (lời nghe được, lý do không nghe được)."""
+    mime = audio_mime(att)
+    if not mime:
+        return "", "loại tệp này Zun chưa nghe được"
+    duration = getattr(att, "duration", None) or 0
+    if att.size > VOICE_MAX_BYTES or duration > VOICE_MAX_SECONDS:
+        return "", f"đoạn này dài / nặng quá (Zun nghe tối đa khoảng {VOICE_MAX_SECONDS // 60} phút)"
+    if not gemini_keys_available():
+        return "", "Zun đang hết lượt nghe"
+    try:
+        data = await att.read()
+        raw = await _claude(
+            [{"role": "user", "content": [
+                {"type": "audio", "source": {"media_type": mime, "data": base64.b64encode(data).decode("ascii")}},
+                {"type": "text", "text": VOICE_PROMPT},
+            ]}],
+            max_tokens=700, temperature=0.1,
+        )
+    except Exception as exc:
+        log.warning("Nghe tin thoại lỗi (%s)", type(exc).__name__)
+        return "", "lúc nghe bị trục trặc"
+    heard = re.sub(r"\s+", " ", raw or "").strip().strip('"“”')
+    log.info("Nghe tin thoại %s (%.0fs, %sKB): %r", att.filename, duration, att.size // 1024, heard[:200])
+    if not heard or re.fullmatch(r"\[\s*không nghe rõ\s*\]\.?", heard.lower()):
+        return "", "nghe không rõ lời"
+    return heard[:1500], ""
+
+
+# ---------- Vẽ ảnh (dịch vụ miễn phí Pollinations: 1 ảnh mỗi 45 giây cho cả bot, ảnh có chữ ký của dịch vụ ở góc) ----------
+DRAW_ON = os.getenv("DRAW", "1").strip() != "0"
+DRAW_URL = "https://image.pollinations.ai/prompt/"
+DRAW_GAP_SECONDS = 50
+DRAW_USER_GAP_SECONDS = 120
+DRAW_TIMEOUT = 60
+DRAW_MAX_BYTES = 8 * 1024 * 1024
+_draw_state = {"last": 0.0, "busy": False}
+_draw_user_last = {}
+_DRAW_START = re.compile(
+    r"^\W*(?:(?:[eêơ]i?|zun|m|m[aà]y|b[aạ]n|[oô]ng|b[aà]|anh|em|h[aã]y|th[uử]|gi[uú]p|h[oộ]|nh[oờ]|l[aà]m\s+[oơ]n)\W+)*(?:vẽ|ve|draw)(?!\w)\W*(.*)$",
+    re.DOTALL,
+)
+_DRAW_ANY = re.compile(
+    r"(?<!\w)(?:vẽ|tạo|gen|làm)\s+(?:(?:cho|giúp|hộ|giùm)\s+)?(?:(?:t|tao|tôi|mình|tui|em|anh)\s+)?(?:(?:1|một)\s+)?(?:(?:bức|tấm|cái)\s+)?"
+    r"(?:ảnh|hình|tranh)(?!\w)|(?<!\w)gen\s+(?:anh|hinh)(?!\w)"
+)
+_DRAW_NOT_BEFORE = re.compile(r"(?<!\w)(?:biết|thích|hay|giỏi|học|tập|đang|đã|ai|tự|sao|cách)\s+$")
+_DRAW_EMPTY = set("cho giúp giup hộ ho giùm t tao tôi toi mình minh tui em anh 1 một mot cái cai bức buc tấm tam ảnh anh hình hinh tranh "
+                  "đi di nhé nhe nha với voi gì gi j được duoc đc không khong ko k à a hả ha thử thu xem coi đẹp dep xấu xau ghê ghe quá qua "
+                  "vãi vai thế the vậy vay thật that lắm lam nhỉ nhi vl".split())
+DRAW_PROMPT_RULE = (
+    "Đổi lời nhờ vẽ dưới đây thành MỘT câu mô tả bức ảnh bằng tiếng Anh, tối đa 45 từ: chỉ tả hình (vật, người, bối cảnh, màu, "
+    "phong cách nếu người ta nói). Bỏ mọi lời xưng hô, tên người trong nhóm chat thì đổi thành mô tả chung (a boy, a girl). "
+    "Nếu lời nhờ đòi ảnh khiêu dâm / khoả thân, máu me ghê rợn, trẻ em bị gợi dục, hoặc bôi nhọ / giả làm người có thật: "
+    "chỉ trả về đúng chữ KHONG. Chỉ trả về câu mô tả, không giải thích."
+)
+
+
+def wants_draw(prompt):
+    """Người ta nhờ vẽ: 'vẽ con mèo đội mũ', 'vẽ cho t ...', 'tạo ảnh ...'. Không tính 'm biết vẽ không', 'về nhà'."""
+    low = _nfc_low(prompt).strip()
+    if not low:
+        return False
+    start = _DRAW_START.match(low)
+    if start:
+        rest = [w for w in re.findall(r"\w+", start.group(1)) if w not in _DRAW_EMPTY]
+        if rest:
+            return True
+    anywhere = _DRAW_ANY.search(low)
+    if anywhere and not _DRAW_NOT_BEFORE.search(low[:anywhere.start()]):
+        rest = [w for w in re.findall(r"\w+", low[anywhere.end():]) if w not in _DRAW_EMPTY]
+        return bool(rest)
+    return False
+
+
+async def draw_prompt_from(text):
+    """Lời nhờ vẽ -> câu mô tả tiếng Anh cho máy vẽ. '' = không nên vẽ (nội dung cấm) hoặc AI không dùng được."""
+    raw = await _claude(
+        [{"role": "system", "content": DRAW_PROMPT_RULE}, {"role": "user", "content": (text or "")[:600]}],
+        max_tokens=120, temperature=0.4,
+    )
+    line = re.sub(r"\s+", " ", _ANY_TAG_RE.sub("", raw or "")).strip().strip('"')
+    if not line or norm_vn(line).startswith("khong") or len(line) < 4:
+        return ""
+    return line[:400]
+
+
+async def draw_fetch(english, size=768):
+    """Gọi máy vẽ. Trả (dữ liệu ảnh, đuôi tệp, mã lỗi / lý do)."""
+    url = DRAW_URL + urllib.parse.quote(english, safe="") + (
+        f"?width={size}&height={size}&nologo=true&safe=true&seed={random.randint(1, 999999)}"
+    )
+    timeout = aiohttp.ClientTimeout(total=DRAW_TIMEOUT)
+    async with aiohttp.ClientSession(timeout=timeout, headers=WEB_UA) as session:
+        async with session.get(url) as resp:
+            kind = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            if resp.status != 200 or not kind.startswith("image/"):
+                return b"", "", str(resp.status)
+            data = await resp.read()
+            if not data or len(data) > DRAW_MAX_BYTES:
+                return b"", "", "ảnh rỗng / quá nặng"
+            return data, {"image/png": "png", "image/webp": "webp"}.get(kind, "jpg"), ""
+
+
+async def handle_draw(message, prompt):
+    author = message.author
+    now = time.time()
+    wait = max(
+        DRAW_GAP_SECONDS - (now - _draw_state["last"]),
+        0 if is_owner(author) else DRAW_USER_GAP_SECONDS - (now - _draw_user_last.get(author.id, 0)),
+    )
+    if _draw_state["busy"] or wait > 0:
+        wait = max(int(wait) + 1, 10)
+        await send_reply(message, await skill_line(
+            message, prompt, f"chưa vẽ được ngay: Zun vừa vẽ xong / đang vẽ dở một bức, khoảng {wait} giây nữa mới vẽ tiếp được",
+            f"đợi {wait} giây nữa t vẽ, mới vẽ xong", label="Zun CHƯA làm", any_of=[str(wait)]))
+        return
+    _draw_state["busy"] = True
+    try:
+        async with message.channel.typing():
+            english = ""
+            try:
+                english = await draw_prompt_from(prompt)
+            except Exception as exc:
+                log.warning("Soạn mô tả ảnh lỗi (%s)", type(exc).__name__)
+                await send_reply(message, await skill_line(message, prompt, "chưa vẽ được: Zun đang hết lượt nghĩ, lát nữa thử lại",
+                                                           "giờ t chưa vẽ được, lát thử lại", label="Zun CHƯA làm"))
+                return
+            if not english:
+                await send_reply(message, await skill_line(
+                    message, prompt, "Zun KHÔNG vẽ cái này: nội dung kiểu đó (18+, máu me, bôi nhọ người thật) Zun không vẽ",
+                    "cái này t không vẽ", label="Zun từ chối"))
+                return
+            _draw_state["last"] = time.time()
+            _draw_user_last[author.id] = _draw_state["last"]
+            try:
+                data, ext, error = await draw_fetch(english)
+            except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+                data, ext, error = b"", "", type(exc).__name__
+        if not data:
+            log.info("Vẽ ảnh hỏng (%s): %r", error, english[:120])
+            why = "máy vẽ đang bận, mỗi lúc chỉ vẽ được một bức" if error in ("402", "429") else "máy vẽ đang trục trặc"
+            await send_reply(message, await skill_line(message, prompt, f"không vẽ được lần này: {why}, lát nữa thử lại",
+                                                       "máy vẽ đang bận, lát thử lại nha", label="Zun KHÔNG làm được"))
+            return
+        log.info("Vẽ ảnh cho %s ở #%s: %r (%sKB)", author, message.channel, english[:160], len(data) // 1024)
+        await message.reply(
+            file=discord.File(io.BytesIO(data), filename=f"zun_ve.{ext}"), mention_author=True,
+            allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=False, replied_user=True),
+        )
+        remember_channel_message(message.channel.id, "Zun", f"(gửi 1 bức ảnh vừa vẽ: {english[:120]})")
+        mark_bot_replied(message.channel.id, author.id)
+    finally:
+        _draw_state["busy"] = False
+
+
+async def draw_selfcheck():
+    """Lúc khởi động thử vẽ 1 ảnh tí hon để biết máy chủ này có gọi được máy vẽ không (ghi vào log)."""
+    if not DRAW_ON:
+        log.info("Vẽ ảnh: tắt (DRAW=0)")
+        return
+    try:
+        data, ext, error = await draw_fetch("a small red apple, flat icon", size=128)
+        _draw_state["last"] = time.time()
+        log.info("Vẽ ảnh: %s", f"được ({len(data) // 1024}KB {ext})" if data else f"chưa được (mã {error})")
+    except Exception as exc:
+        log.info("Vẽ ảnh: chưa được (%s)", type(exc).__name__)
+
+
+# ---------- GIF (cần GIPHY_API_KEY trong env; chưa có thì bot nói thẳng là chưa gửi được) ----------
+GIPHY_API_KEY = os.getenv("GIPHY_API_KEY", "").strip()
+_GIF_RE = re.compile(r"(?<!\w)gif(?!\w)")
+_GIF_STOP = set("gif gửi gui cho tìm tim kiếm kiem xin có co cái cai 1 một mot t tao tôi toi mình minh tui em anh đi di nhé nhe nha nào nao về ve "
+                "con hình hinh ảnh anh với voi m mày may zun ơi oi ê e thử thu xem coi nữa nua khác khac send".split())
+
+
+def gif_query_from(prompt):
+    """'gửi gif mèo cười' -> 'mèo cười'. None = câu không nhờ GIF."""
+    low = _nfc_low(prompt)
+    if not _GIF_RE.search(low):
+        return None
+    if re.search(r"(?<!\w)(?:là gì|la gi|là j|nghĩa là)(?!\w)", low):
+        return None
+    words = [w for w in re.findall(r"\w+", re.sub(r"<[@#][!&]?\d+>", " ", low)) if w not in _GIF_STOP]
+    return " ".join(words[:6]) or "funny"
+
+
+async def gif_search(query):
+    timeout = aiohttp.ClientTimeout(total=WEB_TIMEOUT)
+    params = {"api_key": GIPHY_API_KEY, "q": query, "limit": "12", "rating": "pg-13", "lang": "vi"}
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        async with session.get("https://api.giphy.com/v1/gifs/search", params=params) as resp:
+            if resp.status != 200:
+                log.info("Giphy trả mã %s", resp.status)
+                return ""
+            items = (await resp.json()).get("data") or []
+    links = [item.get("url") for item in items if isinstance(item, dict) and str(item.get("url") or "").startswith("https://giphy.com/")]
+    return random.choice(links) if links else ""
+
+
+# ---------- Emoji riêng của server ----------
+SERVER_EMOJI_CHANCE = 0.55
+_EMOJI_LAUGH_RE = re.compile(r"cuoi|haha|hehe|hihi|lol|lmao|kek|laugh|joy|funny|xd|rofl|hai")
+_EMOJI_LAZY_RE = re.compile(r"sleep|ngu|met|bruh|chan|stare|nhin|sip|meh|bored|luoi|lazy|nani|what|huh|hmm|think|ok|like|skull|dead")
+
+
+def pick_server_emoji(guild, kind):
+    """Server có emoji riêng hợp tình huống thì thỉnh thoảng thả cái đó thay cho emoji thường. None = dùng emoji thường."""
+    if guild is None or random.random() > SERVER_EMOJI_CHANCE:
+        return None
+    pattern = _EMOJI_LAUGH_RE if kind == "laugh" else _EMOJI_LAZY_RE
+    try:
+        pool = [e for e in guild.emojis if e.available and e.is_usable() and pattern.search(norm_vn(e.name).replace(" ", ""))]
+    except Exception:
+        return None
+    return random.choice(pool) if pool else None
+
+
+# ---------- Zun quý ai cỡ nào ----------
+def affection_score(user_id):
+    """Điểm 0–100 từ số liệu thật trong trí nhớ. Trả (điểm, mô tả số liệu)."""
+    if user_id in SHUNNED_IDS:
+        return 0, "người Zun không thích"
+    if user_id in (GIRLFRIEND_ID, GIRLFRIEND_ID2):
+        return 100, "người yêu của Zun"
+    if user_id == OWNER_ID:
+        return 100, "boss của Zun"
+    record = get_person(user_id, create=False)
+    count = record["count"] if record else 0
+    facts = len(record["facts"]) if record else 0
+    mad = record["mad"] if record else 0
+    score = 20 + round(50 * count / (count + 30)) + min(10, 2 * facts)
+    if record and (record["call"] or record["self"]):
+        score += 8
+    if user_id in RESPECTED:
+        score += 25
+    score = max(1, min(99, score - 25 * mad))
+    notes = [f"đã nói chuyện {count} lượt", f"Zun nhớ {facts} điều về người này"]
+    if mad:
+        notes.append(["", "Zun đang hơi lạnh với người này", "Zun đang giận người này", "Zun đang bơ người này"][mad])
+    if user_id in RESPECTED:
+        notes.append("người Zun tôn trọng")
+    return score, ", ".join(notes)
+
+
+async def affection_line(guild_id, user, score, notes):
+    fallback = f"{score}/100"
+    if not (gemini_keys_available() or (user.id in VIP_IDS and ZAI_API_KEY)):
+        return fallback
+    rule = (
+        f"[{plain_name(user.display_name)} hỏi Zun quý họ cỡ nào. Số THẬT: {score}/100 ({notes}). Trả lời 1–2 câu ngắn đúng giọng Zun "
+        f"và đúng xưng hô với người này, phải có con số {score}/100, lý do bám đúng số liệu trong ngoặc, không bịa kỷ niệm. "
+        "Điểm thấp thì nói thẳng vì sao (ít nói chuyện / đang giận), không sến; chỉ ngọt khi đó là người yêu.]"
+    )
+    person_rule = respect_rule(user.id) if user.id in RESPECTED else addressing_rule(user.id)
+    try:
+        raw = await _claude(
+            [
+                {"role": "system", "content": build_system(guild_id or 0, girlfriend=user.id == GIRLFRIEND_ID)
+                 + "\n\n" + rule + ("\n\n" + person_rule if person_rule else "")},
+                {"role": "user", "content": "m quý t cỡ nào"},
+            ],
+            max_tokens=110, temperature=0.9, owner=user.id in VIP_IDS, zai_model=ZAI_CHAT_MODEL,
+        )
+        line = _ANY_TAG_RE.sub("", clean_answer(raw) or "").strip()[:400]
+        if line and str(score) in line:
+            return line
+    except Exception as exc:
+        log.warning("Câu 'quý cỡ nào' lỗi (%s)", type(exc).__name__)
+    return fallback
+
+
+# ---------- Cửa vào chung trong on_message ----------
+_SKILL_HINT_RE = re.compile(r"(?<!\w)(?:nh[aắ]c|h[eẹ]n\s+gi[oờ]|b[aá]o\s+th[uứ]c|vẽ|gif|tin\s+tho[aạ]i|voice\s+chat|t[iì]m\s+tin)(?!\w)")
+SKILL_HINT_NOTE = (
+    "[Việc Zun LÀM ĐƯỢC THẬT (bot tự làm, không cần ai cấp quyền): hẹn giờ nhắc việc (cần nói rõ giờ), tìm tin nhắn cũ kèm link "
+    "(cần từ khoá hoặc tag người nói), nghe tin thoại, vẽ ảnh (nói 'vẽ ...'). Người này nhắc tới mấy việc đó mà thiếu thông tin thì "
+    "hỏi lại đúng cái thiếu; không bảo là không làm được, cũng không nói đã làm khi chưa làm.]"
+)
+
+
+async def handle_skills(message, prompt, key, has_image=False):
+    """Nhắc việc / tìm tin cũ / vẽ / GIF. Trả (đã trả lời xong?, ghi chú thêm cho câu chat thường)."""
+    if not prompt or prompt == BARE_PING_PROMPT:
+        return False, ""
+    intent = remind_intent(prompt, message)
+    if intent:
+        done, note = await handle_reminder(message, prompt, intent)
+        if done:
+            memory[key].append({"role": "user", "content": prompt[:MAX_PROMPT_CHARS]})
+            memory[key].append({"role": "assistant", "content": "(đã lo xong chuyện nhắc việc)"})
+        return done, note
+    request = find_request(prompt, message)
+    if request:
+        hits, total = find_messages(message, request)
+        what = request["phrase"] or " ".join(request["words"]) or "tin của người được tag"
+        log.info("Tìm tin cũ cho %s: %r -> %s tin", message.author, what, total)
+        if hits:
+            answer = format_found(message.guild.id, hits, total)
+            await message.reply(answer, mention_author=True,
+                                allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=False, replied_user=True))
+            remember_channel_message(message.channel.id, "Zun", f"(gửi {len(hits)} tin nhắn cũ tìm được về \"{what}\")")
+            mark_bot_replied(message.channel.id, message.author.id)
+        else:
+            answer = await skill_line(
+                message, prompt,
+                f"đã lục sổ ghi mà KHÔNG thấy tin nào khớp \"{what}\" (Zun chỉ giữ khoảng {SERVER_LOG_MAX} dòng gần đây, "
+                "và chỉ lục kênh người hỏi xem được)",
+                "t lục rồi mà không thấy tin nào như vậy", label="Zun đã làm thật")
+            await send_reply(message, answer)
+        memory[key].append({"role": "user", "content": prompt[:MAX_PROMPT_CHARS]})
+        memory[key].append({"role": "assistant", "content": answer[:600]})
+        return True, ""
+    if DRAW_ON and not has_image and wants_draw(prompt):
+        await handle_draw(message, prompt)
+        return True, ""
+    query = gif_query_from(prompt)
+    if query is not None:
+        if not GIPHY_API_KEY:
+            return False, "[Người này xin GIF. Zun CHƯA gửi GIF được vì chưa được cài phần đó. Nói thẳng 1 câu là chưa gửi gif được.]"
+        link = ""
+        try:
+            link = await gif_search(query)
+        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+            log.info("Tìm GIF lỗi (%s)", type(exc).__name__)
+        if link:
+            log.info("Gửi GIF cho %s: %r", message.author, query)
+            await message.reply(link, mention_author=True,
+                                allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=False, replied_user=True))
+            remember_channel_message(message.channel.id, "Zun", f"(gửi 1 gif: {query})")
+            mark_bot_replied(message.channel.id, message.author.id)
+            return True, ""
+        return False, f"[Người này xin GIF \"{query}\". Zun tìm mà KHÔNG ra gif nào hợp. Nói thẳng 1 câu là không tìm được.]"
+    if _SKILL_HINT_RE.search(_nfc_low(prompt)):
+        return False, SKILL_HINT_NOTE
+    return False, ""
+
+
 # ==================== LƯỜI NHƯ NGƯỜI THẬT ====================
 # Người thật không rep mọi tin: "kkk" thì thả emoji, bị réo dồn thì rep thưa dần, câu nào cũng ngắn.
 # LAZY_LEVEL: 0 = tắt (rep hết), 1 = lười vừa (mặc định), 2 = lười nặng. Chủ bot đổi bằng /luoi.
@@ -3332,10 +4299,15 @@ async def do_lazy(message, decision):
         return
     if decision in ("react", "laugh"):
         pool = LAUGH_REACTIONS if decision == "laugh" else LAZY_REACTIONS
+        own = pick_server_emoji(message.guild, decision)
         try:
-            await message.add_reaction(random.choice(pool))
+            await message.add_reaction(own or random.choice(pool))
         except discord.HTTPException:
-            pass
+            if own is not None:
+                try:
+                    await message.add_reaction(random.choice(pool))
+                except discord.HTTPException:
+                    pass
     log.info("Lười (%s) với %s ở #%s", decision, message.author, message.channel)
 
 
@@ -5067,7 +6039,7 @@ def _to_gemini_payload(messages):
             for block in content:
                 if block.get("type") == "text":
                     parts.append({"text": block.get("text", "")})
-                elif block.get("type") == "image":
+                elif block.get("type") in ("image", "audio"):
                     src = block.get("source", {})
                     if src.get("data"):
                         parts.append({"inline_data": {
@@ -6348,6 +7320,8 @@ async def on_ready():
             log.warning("Đọc tên thật từ sổ ghi lỗi (%s)", type(exc).__name__)
         asyncio.create_task(game_backup_loop())
         asyncio.create_task(web_selfcheck())
+        asyncio.create_task(reminder_loop())
+        asyncio.create_task(draw_selfcheck())
         asyncio.create_task(people_save_loop())
         asyncio.create_task(server_learn_loop())
 
@@ -6617,6 +7591,27 @@ async def on_message(message):
     if ref:
         image_attachments += list(ref.attachments)
     image_blocks, image_warning = await read_image_blocks(image_attachments)
+    voice_note = ""
+    own_voice = next((a for a in message.attachments if audio_mime(a)), None)
+    ref_voice = None if own_voice else next((a for a in (ref.attachments if ref else ()) if audio_mime(a)), None)
+    if own_voice or ref_voice:
+        heard, why = await hear_voice(own_voice or ref_voice)
+        if own_voice and heard:
+            if prompt:
+                voice_note = f'[Âm thanh người này gửi kèm, Zun nghe được nguyên văn]: "{heard}"'
+            else:
+                prompt = heard
+                voice_note = "[Người này vừa gửi TIN THOẠI chứ không gõ chữ; câu trên là lời Zun nghe được. Trả lời như bình thường.]"
+        elif own_voice:
+            prompt = prompt or "(gửi một tin thoại)"
+            voice_note = (f"[Người này gửi tin thoại / tệp âm thanh mà Zun KHÔNG nghe được: {why}. Nói thật là nghe không ra, "
+                          "bảo gõ chữ hoặc gửi lại; không đoán nội dung.]")
+        elif heard:
+            ref_name = "Zun" if bot.user and ref.author.id == bot.user.id else speak_name(ref.author)
+            voice_note = f'[Tin thoại đang được reply, của {ref_name}, Zun nghe được nguyên văn]: "{heard}"'
+        else:
+            voice_note = f"[Tin đang được reply là tin thoại mà Zun KHÔNG nghe được: {why}. Nói thật, không đoán nội dung.]"
+        plain_prompt = normalize_chat_text(prompt)
     if not prompt and image_blocks:
         prompt = "phân tích và nhận xét ảnh này tự nhiên, nêu vật thể chính và chi tiết đáng chú ý"
         plain_prompt = normalize_chat_text(prompt)
@@ -6671,6 +7666,17 @@ async def on_message(message):
                 log.error("Bot analysis failed (%s)", type(exc).__name__)
                 await send_reply(message, claude_discord_error(exc))
         return
+
+    # Nhắc việc, tìm tin nhắn cũ, vẽ ảnh, GIF: bot tự làm bằng code. Đang giận người đó thì không làm hộ.
+    skill_note = ""
+    if not mad_level:
+        try:
+            skill_done, skill_note = await handle_skills(message, prompt, key, has_image=bool(image_blocks))
+        except Exception as exc:
+            log.error("Kỹ năng thêm lỗi (%s: %s)", type(exc).__name__, str(exc)[:200])
+            skill_done, skill_note = False, ""
+        if skill_done:
+            return
 
     # Hỏi "vừa có drama gì", "nãy có chuyện gì": lọc sổ ghi rồi tóm tắt (tối đa 1 lượt AI, yên ắng thì 0).
     recap_request = parse_recap_request(prompt, message, ref)
@@ -6776,6 +7782,9 @@ async def on_message(message):
         extra = (extra + "\n\n" + file_text).strip()
     if image_warning:
         extra = (extra + "\n\n" + image_warning).strip()
+    for note in (voice_note, skill_note):
+        if note:
+            extra = (extra + "\n\n" + note).strip()
 
     # Cho owner hỏi tiếp về bot vừa phân tích, nhưng chỉ tư vấn; không tự spam/farm bot khác.
     if is_owner(message.author):
@@ -8099,6 +9108,25 @@ async def slash_trinho(interaction: discord.Interaction, nguoi: discord.User = N
     await interaction.response.send_message("\n".join(lines)[:1900], ephemeral=True)
 
 
+@bot.tree.command(name="quy", description="Zun quý m cỡ nào")
+@app_commands.describe(nguoi="Xem Zun quý người khác cỡ nào (chỉ chủ bot)")
+async def slash_quy(interaction: discord.Interaction, nguoi: discord.User = None):
+    target = interaction.user
+    if nguoi is not None and nguoi.id != interaction.user.id:
+        if not is_owner(interaction.user):
+            await interaction.response.send_message("chỉ chủ bot xem được của người khác", ephemeral=True)
+            return
+        target = nguoi
+    await interaction.response.defer()
+    score, notes = affection_score(target.id)
+    if target.id != interaction.user.id:
+        await interaction.followup.send(f"{plain_name(target.display_name)}: {score}/100 ({notes})")
+        return
+    line = await affection_line(get_gid(interaction), interaction.user, score, notes)
+    log.info("Quý cỡ nào: %s -> %s/100 (%s): %r", interaction.user, score, notes, line[:200])
+    await interaction.followup.send(line[:1900], allowed_mentions=discord.AllowedMentions.none())
+
+
 @bot.tree.command(name="xungho", description="Đặt cách Zun xưng hô với m (để trống cả hai = về mặc định t-m)")
 @app_commands.describe(
     goi="Zun gọi m là gì (vd: chị, ông, bà, bé, sếp)",
@@ -8398,6 +9426,11 @@ def build_help_text():
         "`@Zun bật/tắt thinking` chỉ owner\n"
         "`@Zun phân tích @bot` đọc hành vi gần đây của bot\n"
         "Ping Zun kèm ảnh hoặc reply ảnh để Zun nhìn và nhận xét\n"
+        "`@Zun 8h tối nhắc t học bài`, `10 phút nữa nhắc t tắt bếp` hẹn nhắc; `huỷ nhắc`, `đang hẹn nhắc gì` để bỏ / xem\n"
+        "`@Zun tìm tin nhắn có chữ pizza`, `tìm tin nhắn @ai nói về game` lục tin cũ kèm link\n"
+        "Reply Zun bằng tin thoại, hoặc reply 1 tin thoại rồi ping Zun, là Zun nghe\n"
+        "`@Zun vẽ con mèo đội mũ` vẽ ảnh (mỗi lần cách nhau gần 1 phút)\n"
+        "`/quy` xem Zun quý m cỡ nào\n"
         "`/ask` hỏi AI\n"
         "`/roast @user` khịa nhẹ\n"
         "`/mood` đổi mood admin\n"
