@@ -4094,17 +4094,35 @@ async def human_mod_line(message, prompt, done, fallback, rule=None, label="Zun 
             + f"[{plain_name(message.author.display_name)} vừa bảo Zun]\n{(prompt or '')[:400]}\n\n"
             + f"[{label}]: {done}"
         )
-        raw = await _claude(
-            [
-                {"role": "system", "content": build_system(gid) + "\n\n" + rule
-                 + ("\n\n" + respect_rule(message.author.id) + "\nCâu này Zun nói với người vừa bảo, đúng xưng hô trên."
-                    if message.author.id in RESPECTED else "")},
-                {"role": "user", "content": user_text},
-            ],
-            max_tokens=90, temperature=0.95, owner=is_owner(message.author), zai_model=ZAI_CHAT_MODEL,
-        )
-        line = _ANY_TAG_RE.sub("", clean_answer(raw) or "").replace("✅", "").strip()
-        line = keep_their_words(prompt, (line.splitlines() or [""])[0].strip()[:220])
+        ask = [
+            {"role": "system", "content": build_system(gid) + "\n\n" + rule
+             + ("\n\n" + respect_rule(message.author.id) + "\nCâu này Zun nói với người vừa bảo, đúng xưng hô trên."
+                if message.author.id in RESPECTED else "")},
+            {"role": "user", "content": user_text},
+        ]
+
+        def tidy(raw):
+            text = _ANY_TAG_RE.sub("", clean_answer(raw) or "").replace("✅", "").strip()
+            return keep_their_words(prompt, (text.splitlines() or [""])[0].strip()[:220])
+
+        line = tidy(await _claude(ask, max_tokens=90, temperature=0.95, owner=is_owner(message.author), zai_model=ZAI_CHAT_MODEL))
+        allowed = f"{prompt} {done}"
+        if scrub_han(line, allowed) != line:
+            # Model (GLM) chêm chữ Trung vào câu Việt: bắt viết lại 1 lần, vẫn lẫn thì lọc thẳng chữ đó ra.
+            log.info("Câu sau khi làm việc lẫn chữ Hán, bắt viết lại: %r", line[:80])
+            again = ""
+            try:
+                again = tidy(await _claude(
+                    ask + [
+                        {"role": "assistant", "content": line},
+                        {"role": "user", "content": "Câu trên bị lẫn chữ Trung Quốc. Viết lại đúng ý đó bằng THUẦN tiếng Việt, "
+                                                    "vẫn 1 câu ngắn, tuyệt đối không ký tự Hán/Trung/Nhật."},
+                    ],
+                    max_tokens=90, temperature=0.6, owner=is_owner(message.author), zai_model=ZAI_CHAT_MODEL,
+                ))
+            except Exception:
+                again = ""
+            line = again if again and scrub_han(again, allowed) == again else scrub_han(line, allowed)
         if line and not _MOD_REPORT_RE.search(line):
             return line
         log.info("Câu sau khi xử người vẫn ra giọng thông báo, bỏ: %r", line[:80])
@@ -6959,6 +6977,12 @@ async def send_reply(message, content, remember=True, ping=True):
             content = f"tôi đang trục trặc chút, {RESPECTED[message.author.id][1]} chờ tôi một lát nhé"
         content = soften_for_respected(content, message.author.id)
     content = (content or "...")[:2000]
+    # Lưới cuối: câu nào đi ra cũng không được lẫn chữ Hán model tự chêm (trừ khi người ta hỏi tiếng Trung / nhờ dịch).
+    if _HAN_RE.search(content) and "```" not in content and not _FOREIGN_ASK_RE.search(getattr(message, "content", "") or ""):
+        cleaned = scrub_han(content, _han_allowed(message))
+        if cleaned != content:
+            log.info("Lọc chữ Hán lẫn trong câu trả lời: %r", content[:120])
+            content = cleaned or "..."
     log.info("Zun rep %s ở #%s: %r", message.author, message.channel, content[:300])
     # Bình thường Zun không ping ai ngoài người đang trả lời. Ngoại lệ duy nhất: vừa được Vy / Hiếu bảo "hỏi người kia đi".
     ping_users = False
@@ -7990,6 +8014,33 @@ async def _claude(messages, max_tokens=CHAT_MAX_TOKENS, temperature=0.85, thinki
 
 # Chữ Hán/Nhật/Hàn: GLM hay lẫn vào câu Việt, phải lọc sạch.
 _CJK_RE = re.compile(r"[⺀-鿿぀-ヿ가-힯豈-﫿]")
+_HAN_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
+_FOREIGN_ASK_RE = re.compile(r"(?i)ti[eế]ng\s+(?:trung|hoa|h[aá]n|nh[aậ]t|h[aà]n)|chinese|japanese|korean|kanji|ch[uữ]\s+h[aá]n|d[iị]ch")
+
+
+def scrub_han(text, allowed=""):
+    """Bỏ chữ Hán model tự chêm vào câu Việt (GLM hay bị). Chữ nào có sẵn trong allowed (tên kênh, tên người, câu người
+    ta gõ) thì giữ nguyên."""
+    if not text or not _HAN_RE.search(text):
+        return text
+    keep = set(_HAN_RE.findall(allowed or ""))
+    out = _HAN_RE.sub(lambda m: m.group(0) if m.group(0) in keep else "", text)
+    return re.sub(r"[ \t]{2,}", " ", out).strip()
+
+
+def _han_allowed(message):
+    """Những chữ Hán được phép xuất hiện trong câu trả lời: người ta gõ ra, hoặc nằm trong tên người / kênh / role của server."""
+    parts = [getattr(message, "content", "") or ""]
+    resolved = getattr(getattr(message, "reference", None), "resolved", None)
+    parts.append(getattr(resolved, "content", "") or "")
+    guild = getattr(message, "guild", None)
+    if guild is not None:
+        parts.append(getattr(guild, "name", "") or "")
+        for group in ("members", "channels", "roles"):
+            for item in getattr(guild, group, None) or ():
+                parts.append(str(getattr(item, "display_name", "") or ""))
+                parts.append(str(getattr(item, "name", "") or ""))
+    return " ".join(parts)
 
 
 TIME_QUESTION_RE = re.compile(
@@ -10284,6 +10335,29 @@ def _admin_find_channel(guild, name, kinds=None, only=None):
     return lookup(stripped)
 
 
+def _admin_default_category(message, kind):
+    """Mục để đặt kênh mới khi người ta không nói: voice thì cạnh phòng họ đang ngồi (không ngồi thì mục có nhiều voice nhất
+    mà họ thấy), chat thì cùng mục với kênh đang nhắn."""
+    guild, author = message.guild, message.author
+    if kind == "voice":
+        here = getattr(getattr(author, "voice", None), "channel", None)
+        if here is not None and getattr(here, "category", None) is not None:
+            return here.category
+        best, most = None, 0
+        for cat in getattr(guild, "categories", None) or ():
+            try:
+                if not cat.permissions_for(author).view_channel:
+                    continue                      # mục người nhờ không thấy thì không để vào đó
+                count = len(cat.voice_channels)
+            except Exception:
+                continue
+            if count > most:
+                best, most = cat, count
+        if best is not None:
+            return best
+    return getattr(message.channel, "category", None)
+
+
 # "kênh này / chat voice này / ở đây": kênh đang nhắn, khỏi phải gọi tên.
 ADMIN_HERE_WORDS = {
     "nay", "day", "o day", "here", "this", "current", "hien tai", "kenh nay", "chat nay", "voice nay", "phong nay",
@@ -10828,11 +10902,33 @@ async def _run_admin_action(message, action):
         category = _admin_find_channel(guild, action.get("category"), kinds=discord.CategoryChannel)
         if kind == "category":
             ch = await guild.create_category(name, reason=reason)
-        elif kind == "voice":
-            ch = await guild.create_voice_channel(name, category=category, reason=reason)
-        else:
-            ch = await guild.create_text_channel(name, category=category, reason=reason)
-        return f"✅ đã tạo {'danh mục' if kind == 'category' else 'kênh'} {ch.name}"
+            return f"✅ đã tạo danh mục {ch.name}"
+        # Không nói để ở mục nào: để cạnh chỗ người ta đang ngồi / đang nhắn. Kênh vứt ngoài mọi mục nằm tít trên đầu danh
+        # sách và không ăn theo quyền của mục nào, nên người nhờ tạo thường không thấy nó đâu ("có tạo gì đâu").
+        guessed = category is None
+        if guessed:
+            category = _admin_default_category(message, kind)
+        make = guild.create_voice_channel if kind == "voice" else guild.create_text_channel
+        try:
+            ch = await make(name, category=category, reason=reason)
+        except discord.HTTPException:
+            if not (guessed and category is not None):
+                raise
+            category = None                       # mục tự chọn không cho tạo (thiếu quyền / đầy 50 kênh): tạo ngoài mục
+            ch = await make(name, reason=reason)
+        author = message.author
+        if isinstance(author, discord.Member):
+            try:
+                perms = ch.permissions_for(author)
+                if not perms.view_channel or (kind == "voice" and not perms.connect):
+                    allow = {"view_channel": True}
+                    if kind == "voice":
+                        allow["connect"] = True
+                    await ch.set_permissions(author, reason=reason, **allow)
+            except discord.HTTPException:
+                pass
+        where = f' trong mục "{category.name}"' if category else " (nằm ngoài mọi mục, trên đầu danh sách kênh)"
+        return f"✅ đã tạo kênh {'thoại' if kind == 'voice' else 'chat'} {ch.name}{where} <#{ch.id}>"
     if a_type == "delete_channel":
         ch = _admin_find_channel(guild, action.get("name"))
         if ch is None:
@@ -11462,6 +11558,9 @@ async def run_owner_admin_actions(message, prompt, actions):
             said = await rule_reply_line(message, prompt, done)
         else:
             said = await human_mod_line(message, prompt, done, summary, rule=rule)
+        for tag in re.findall(r"<#\d+>", summary):
+            if tag not in said:
+                said = f"{said} {tag}"            # vừa tạo kênh: luôn kèm link bấm được, khỏi phải đi tìm
         if "CHƯA xoá được" in summary and "quyền" not in said.lower():
             # Câu nói tự nhiên lỡ bỏ mất ý chính: phải cho người ta biết vì sao tin của họ còn nguyên.
             said = f"{said}\ntin của người khác t chưa xoá được, t chưa có quyền Manage Messages ở kênh này"
