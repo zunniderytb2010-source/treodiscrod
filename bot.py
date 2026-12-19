@@ -492,6 +492,44 @@ game_profiles = {}                                # discord user id string -> pr
 balance_lock = asyncio.Lock()                     # chống trade/nạp tiền xử lý chồng số dư
 vip_convo = {}                                    # channel_id -> {"until": ts, "members": set} phiên hội thoại nhóm VIP
 admin_action_log = defaultdict(lambda: deque(maxlen=10))  # channel_id -> hành động admin ĐÃ làm thật
+# Zun làm dở một việc vì thiếu thông tin và vừa HỎI LẠI: câu kế của người đó là câu trả lời, không phải chuyện phiếm.
+admin_pending_ask = {}               # (channel_id, user_id) -> (mốc thời gian, action làm dở, tên tham số còn thiếu, câu Zun hỏi)
+ADMIN_ASK_WAIT_SECONDS = 180
+_ASK_DECLINE_RE = re.compile(r"^(?:thôi|khỏi|kệ|bỏ|đừng|ko|k|không|hong|khum|hông|chịu|quên)\b|\?\s*$", re.IGNORECASE)
+
+
+class AdminNeedsAnswer(LookupError):
+    """Thiếu thông tin để làm tiếp: Zun hỏi lại, câu trả lời kế tiếp sẽ điền vào action[field]."""
+    def __init__(self, text, action, field, fallback):
+        super().__init__(text)
+        self.action, self.field, self.fallback = action, field, fallback
+
+
+def take_pending_ask(channel_id, user_id):
+    item = admin_pending_ask.pop((channel_id, user_id), None)
+    return item if item and time.time() - item[0] < ADMIN_ASK_WAIT_SECONDS else None
+
+
+def answer_pending_ask(pending, prompt):
+    """Câu trả lời gọn cho câu Zun vừa hỏi (vd chỉ gõ một cái tên) -> action hoàn chỉnh, không thì None.
+    Chỉ nhận khi chắc là câu trả lời: để trong ngoặc kép, một chữ liền, hoặc các chữ đều viết hoa đầu / có số."""
+    raw = (prompt or "").strip()
+    quoted = re.fullmatch(r"[\"'“”‘’`](.{1,32})[\"'“”‘’`]", raw)
+    text = quoted.group(1).strip() if quoted else re.sub(r"^(?:tên\s+)?(?:là|thành|về)\s+", "", raw, flags=re.IGNORECASE).strip()
+    if not text or len(text) > 32:
+        return None
+    if not quoted:
+        words = text.split()
+        if _ASK_DECLINE_RE.search(text) or ADMIN_HINT_RE.search(text) or len(words) > 3:
+            return None
+        if len(words) > 1 and not all(w[0].isupper() or any(c.isdigit() for c in w) for w in words):
+            return None
+        if len(words) == 1 and len(text) < 2:
+            return None
+    action = dict(pending[1])
+    action[pending[2]] = text
+    action.pop("restore", None)
+    return action
 _game_backup_dirty = False                        # data đổi từ lần backup DM gần nhất
 
 
@@ -2688,6 +2726,18 @@ SAY_VOICE_RULE = (
     "Nói gọn về đúng việc vừa xong (đổi tên thì có thể nhắc cái tên mới), không hỏi vặn lại người ta, không dỗi. "
     "Không bịa thêm việc chưa làm, không nói sai tên / số trong phần đã xong. Mỗi lần một kiểu, không lặp câu Zun vừa nói trong kênh.]"
 )
+FAIL_VOICE_RULE = (
+    "[Zun vừa thử làm việc người đang nhắn bảo nhưng CHƯA làm được; lý do thật ghi ở cuối tin. Nhắn đúng 1 câu ngắn như người "
+    "bình thường đang chat, đúng xưng hô với người đó: nói thật là chưa làm được và vì sao. Giữ đúng tên người / tên kênh / "
+    "tên quyền có trong lý do. CẤM nói là đã làm xong, cấm bịa lý do khác, không dấu gạch chéo đỏ, không giọng thông báo lỗi "
+    "của máy, không đổ cho người ta, không hỗn với boss.]"
+)
+ASK_BACK_VOICE_RULE = (
+    "[Zun đang làm dở việc người đang nhắn bảo thì thiếu một thông tin; lý do thật ghi ở cuối tin. Nhắn đúng 1 câu ngắn như "
+    "người bình thường đang chat, đúng xưng hô với người đó: nói thật là Zun không nhớ / không biết cái đó và HỎI LẠI đúng "
+    "thứ còn thiếu (vd hỏi tên cũ là gì) để làm tiếp. Nói về chính Zun thì xưng t, không gọi mình là 'chính Zun'. CẤM nói "
+    "là đã làm xong, cấm tự đoán cái còn thiếu, cấm bảo người ta tự đi mà làm, không dấu gạch chéo đỏ, không hỗn với boss.]"
+)
 LAZY_AI_NOTE = (
     "[Zun đang LƯỜI và mỏi vì nãy giờ rep nhiều trong kênh: câu này đáp kiểu người đang lười, cực cụt, tối đa 6 từ — "
     "trả lời cho có hoặc than mỏi theo đúng chuyện đang nói, không hỏi lại, không nhiệt tình.]"
@@ -2916,7 +2966,7 @@ def trim_bare_ping(text):
     return " ".join(words[:4]) if len(words) > 4 else line
 
 
-async def human_mod_line(message, prompt, done, fallback, rule=None):
+async def human_mod_line(message, prompt, done, fallback, rule=None, label="Zun vừa làm xong thật"):
     """Mute / ban / kick xong: Zun nhắn 1 câu như người đang chat chứ không đọc thông báo. AI lỗi thì dùng fallback."""
     rule = rule or MOD_VOICE_RULE
     if not ai_available_for(message.author):
@@ -2927,7 +2977,7 @@ async def human_mod_line(message, prompt, done, fallback, rule=None):
         user_text = (
             (recent + "\n\n" if recent else "")
             + f"[{plain_name(message.author.display_name)} vừa bảo Zun]\n{(prompt or '')[:400]}\n\n"
-            + f"[Zun vừa làm xong thật]: {done}"
+            + f"[{label}]: {done}"
         )
         raw = await _claude(
             [
@@ -6125,10 +6175,11 @@ async def on_message(message):
         # TRỢ LÝ ADMIN chạy SONG SONG với chat cho nhanh: có hành động thì làm hành động
         # (huỷ chat), không thì lấy câu chat — chỉ chờ 1 lượt AI thay vì 2 lượt nối đuôi.
         admin_task = None
+        pending_ask = take_pending_ask(message.channel.id, message.author.id) if message.guild else None
         if can_command(message.author) and message.guild and (
-            owner_convo_check or ADMIN_HINT_RE.search(prompt or "")
+            owner_convo_check or pending_ask or ADMIN_HINT_RE.search(prompt or "")
         ):
-            admin_task = asyncio.create_task(parse_owner_admin_actions(message, prompt, ref))
+            admin_task = asyncio.create_task(parse_owner_admin_actions(message, prompt, ref, pending=pending_ask))
         chat_task = asyncio.create_task(ai_chat(
             gid,
             key,
@@ -6146,6 +6197,12 @@ async def on_message(message):
                 actions, to_bot = await admin_task
             except Exception as exc:
                 log.warning("Trợ lý admin lỗi (%s), rơi về chat thường", type(exc).__name__)
+        if not actions and pending_ask and can_command(message.author):
+            # AI không nhận ra đây là câu trả lời: gõ gọn một cái tên thì cứ điền vào việc đang làm dở.
+            filled = answer_pending_ask(pending_ask, prompt)
+            if filled:
+                log.info("Điền câu trả lời vào việc làm dở: %s", filled.get("type"))
+                actions = [filled]
         if actions:
             chat_task.cancel()
             await run_owner_admin_actions(message, prompt, actions)
@@ -6783,7 +6840,11 @@ async def _run_admin_action(message, action):
         if restore:
             known, nick = take_old_nick(guild.id, member.id)
             if not known:
-                raise LookupError(f"t không còn nhớ tên cũ của {who}, nói thẳng tên cần đổi đi")
+                raise AdminNeedsAnswer(
+                    f"không còn nhớ tên cũ của {who} (lần đổi trước Zun chưa kịp ghi lại), cần người ta nói thẳng cái tên muốn đổi",
+                    {"type": "set_nickname", "target": str(member.id)}, "nickname",
+                    "t không nhớ tên cũ là gì, nói tên đi t đổi",
+                )
             await member.edit(nick=nick, reason=reason)
             return f"✅ đã trả tên của {who} từ '{old_shown}' về như cũ là '{nick or member.name}'"
         nick = asked[:32] or None
@@ -6834,7 +6895,7 @@ async def _run_admin_action(message, action):
     raise LookupError(f'không hiểu hành động "{a_type}"')
 
 
-async def parse_owner_admin_actions(message, prompt, ref=None):
+async def parse_owner_admin_actions(message, prompt, ref=None, pending=None):
     """AI đọc tin chủ bot (kèm hội thoại gần đây) -> (actions, to_bot).
 
     actions = [] nếu chỉ là chat; to_bot = False nếu boss đang nói với NGƯỜI KHÁC chứ không phải bot.
@@ -6850,6 +6911,13 @@ async def parse_owner_admin_actions(message, prompt, ref=None):
         f"Giờ Việt Nam lúc này: {_vn(time.time()).strftime('%H:%M')}\n"
         f"Tin nhắn chủ server: {prompt}"
     )
+    if pending:
+        context += (
+            f"\nZUN VỪA HỎI LẠI người này và đang chờ trả lời: \"{pending[3][:200]}\". Việc đang làm dở: "
+            f"{json.dumps(pending[1], ensure_ascii=False)}, còn thiếu tham số \"{pending[2]}\". Nếu tin nhắn trên là câu trả lời "
+            f"(vd chỉ gõ một cái tên) thì trả đúng action đó kèm \"{pending[2]}\" = câu trả lời, giữ nguyên chữ hoa chữ thường. "
+            "Họ bảo thôi / đổi ý / nói chuyện khác thì actions rỗng."
+        )
     if mention_lines:
         context += "\nNgười được tag trong tin nhắn:\n" + "\n".join(mention_lines)
     if ref is not None and ref.author.id != bot_id:
@@ -6909,7 +6977,7 @@ async def parse_owner_admin_actions(message, prompt, ref=None):
 
 async def run_owner_admin_actions(message, prompt, actions):
     """Thực thi actions, báo kết quả, ghi memory để câu sau ("đổi lại đi") bot còn nhớ đã làm gì."""
-    results = []
+    results, asking, soft_fail = [], None, False
     for action in actions:
         try:
             # Discord rate-limit (vd đổi tên kênh 2 lần/10 phút) làm discord.py ngủ chờ
@@ -6921,8 +6989,13 @@ async def run_owner_admin_actions(message, prompt, actions):
                 f"❌ '{action.get('type')}' bị Discord rate-limit giữ lại "
                 "(đổi tên kênh chỉ được 2 lần/10 phút) — chờ vài phút rồi làm lại"
             )
+        except AdminNeedsAnswer as exc:
+            results.append(f"❌ {exc}")
+            asking = (exc.action, exc.field, exc.fallback)
+            soft_fail = True
         except LookupError as exc:
             results.append(f"❌ {exc}")
+            soft_fail = True
         except discord.Forbidden:
             results.append(
                 f"❌ bot thiếu quyền làm '{action.get('type')}' (cấp quyền + kéo role bot lên trên role đích)"
@@ -6940,6 +7013,15 @@ async def run_owner_admin_actions(message, prompt, actions):
         if "CHƯA xoá được" in summary and "quyền" not in said.lower():
             # Câu nói tự nhiên lỡ bỏ mất ý chính: phải cho người ta biết vì sao tin của họ còn nguyên.
             said = f"{said}\ntin của người khác t chưa xoá được, t chưa có quyền Manage Messages ở kênh này"
+    elif soft_fail and len(results) == 1 and results[0].startswith("❌"):
+        # Chưa làm được vì thiếu thông tin / không tìm ra: cũng nói như người, không ném dòng lỗi có dấu gạch chéo.
+        reason = results[0].replace("❌", "").strip()
+        said = await human_mod_line(
+            message, prompt, reason, asking[2] if asking else summary,
+            rule=ASK_BACK_VOICE_RULE if asking else FAIL_VOICE_RULE, label="Việc CHƯA làm được, lý do thật",
+        )
+    if asking:
+        admin_pending_ask[(message.channel.id, message.author.id)] = (time.time(), asking[0], asking[1], said)
     if message.id in _reply_vanish:
         # Người ta bảo dọn sạch kể cả tin ra lệnh: không reply vào tin đã xoá, báo 1 câu rồi tự dọn luôn.
         _reply_vanish.discard(message.id)
