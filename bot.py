@@ -7896,6 +7896,9 @@ ADMIN_INTENT_PROMPT = (
     '"cho thêm X vào voice", "cho X vào phòng này", "thêm X vào voice", "cho nó vào được" = cho QUYỀN vào: dùng '
     'channel_permission với permissions ["connect"], allow true, KHÔNG dùng voice_move.\n'
     '- voice_kick: đá người khỏi voice. Tham số: target.\n'
+    '  Với voice_kick / voice_mute / voice_unmute / voice_deafen / voice_undeafen: nói "hết", "tất cả", "mọi người", "cả phòng" '
+    '(vd "kick hết người trong voice này ra", "tắt mic cả phòng") thì target = "all", thêm channel nếu người ta nói tên kênh voice '
+    '(bỏ trống = voice đang nhắn / đang ngồi). Mặc định không đụng người ra lệnh; họ nói "kể cả t" thì thêm include_self true.\n'
     '- set_nickname: đổi biệt danh / tên hiện trong server của một người hoặc của chính bot. Tham số: target, nickname '
     '(bỏ trống = xoá biệt danh), restore (true = trả về đúng tên trước lần đổi gần nhất: dùng khi chủ server bảo '
     '"đổi lại như cũ", "trả tên cũ", "về tên ban đầu"; khi đó BỎ nickname, TUYỆT ĐỐI không tự đoán tên cũ là gì). Họ đã NÓI RA TÊN CỤ THỂ ("đổi thành X", "lấy tên X") '
@@ -8073,6 +8076,63 @@ ADMIN_PERM_ALIASES = {
     "image": "attach", "read_message_history": "history",
 }
 ADMIN_EVERYONE_WORDS = {"everyone", "moi nguoi", "tat ca", "all", "tat ca moi nguoi", "ai cung"}
+ADMIN_ALL_TARGET_WORDS = ADMIN_EVERYONE_WORDS | {
+    "het", "ca phong", "ca voice", "ca kenh", "ca lu", "ca bon", "ca dam", "toan bo", "moi dua", "tat ca nguoi", "het nguoi",
+    "het moi nguoi", "all members", "all users", "here", "@everyone", "@here",
+}
+VOICE_ALL_DONE = {
+    "voice_kick": "đã đá", "voice_mute": "đã tắt mic", "voice_unmute": "đã mở mic",
+    "voice_deafen": "đã chặn nghe", "voice_undeafen": "đã mở nghe",
+}
+
+
+def _admin_is_everyone(target, action=None):
+    """Lệnh nhắm vào TẤT CẢ ('all', 'mọi người', 'hết', 'cả phòng'...) chứ không phải một người tên như vậy."""
+    if action is not None and _admin_flag(action.get("all")) is True:
+        return True
+    name_n = _admin_norm(str(target or "").replace("@", " "))
+    return bool(name_n) and (name_n in ADMIN_ALL_TARGET_WORDS or bool(re.fullmatch(r"(?:tat ca|het|moi nguoi|all)(?: nguoi)?(?: (?:trong|o) (?:voice|phong|kenh)(?: nay)?)?", name_n)))
+
+
+async def _voice_everyone(message, action, a_type, reason):
+    """Đá / tắt mic / chặn nghe TẤT CẢ người đang ngồi trong một kênh voice. Không đụng người ra lệnh, trừ khi họ bảo 'kể cả t'."""
+    ch = _admin_pick_channel(message, str(action.get("channel") or ""), voice_only=True)
+    if ch is None:
+        raise LookupError("không biết kênh voice nào, người bảo đang không ngồi voice: cần nói tên kênh voice")
+    author = message.author
+    include_self = _admin_flag(action.get("include_self")) is True
+    bot_id = bot.user.id if bot.user else 0
+    inside = [m for m in list(getattr(ch, "members", []) or []) if m.id != bot_id]
+    kept, done, failed = [], [], []
+    for member in inside:
+        if member.id == author.id and not include_self:
+            kept.append("người ra lệnh")
+            continue
+        if member.id in PROTECTED_IDS and member.id != author.id and not is_owner(author):
+            kept.append(plain_name(member.display_name) + " (người Zun không được đụng vào)")
+            continue
+        try:
+            if a_type == "voice_kick":
+                await member.move_to(None, reason=reason)
+            elif a_type in ("voice_mute", "voice_unmute"):
+                await member.edit(mute=a_type == "voice_mute", reason=reason)
+            else:
+                await member.edit(deafen=a_type == "voice_deafen", reason=reason)
+            done.append(plain_name(member.display_name))
+        except discord.Forbidden:
+            failed.append(plain_name(member.display_name))
+        except discord.HTTPException:
+            failed.append(plain_name(member.display_name))
+    if not done and not failed:
+        raise LookupError(f"voice {ch.name} không có ai khác để làm việc đó" + (f" (chỉ có {', '.join(kept)})" if kept else " (đang trống)"))
+    if not done:
+        raise LookupError(f"không làm được với ai trong voice {ch.name}: t thiếu quyền (Move Members / Mute Members) hoặc role của họ cao hơn t")
+    said = f"✅ {VOICE_ALL_DONE[a_type]} {len(done)} người trong voice {ch.name}: {', '.join(done[:12])}"
+    if failed:
+        said += f"; KHÔNG làm được với {', '.join(failed[:8])} (thiếu quyền hoặc role họ cao hơn)"
+    if kept:
+        said += f"; để yên {', '.join(kept)}"
+    return said
 
 
 def _admin_flag(value, default=None):
@@ -8217,6 +8277,8 @@ async def _admin_find_member(message, name):
     """Tìm người theo id/mention/tên (khớp đúng rồi mới khớp gần); không thấy trả None."""
     guild = message.guild
     name_n = _admin_norm(name)
+    if _admin_is_everyone(name):
+        return None      # "all", "mọi người", "hết": không phải tên ai, cấm khớp gần đúng (từng dính "all" -> "fallen")
     me = guild.me
     if me is not None and name_n and (
         name_n in ADMIN_SELF_WORDS or name_n in {_admin_norm(me.display_name), _admin_norm(me.name)}
@@ -8308,6 +8370,8 @@ async def _run_admin_action(message, action):
     reason = str(action.get("reason") or f"{plain_name(message.author.display_name)} yêu cầu qua Zun")[:400]
 
     async def need_member():
+        if _admin_is_everyone(target, action):
+            raise LookupError("việc này Zun không làm với tất cả mọi người một lượt, phải nói rõ từng người (tag thẳng)")
         member = await _admin_find_member(message, target)
         if member is None:
             raise LookupError(f'không tìm thấy ai tên "{target}", tag thẳng người đó cho chắc')
@@ -8554,6 +8618,8 @@ async def _run_admin_action(message, action):
         tail = "" if not hours else f" (hết hạn sau {hours}h)"
         return f"✅ link mời: {invite.url}{tail}"
     if a_type in {"voice_mute", "voice_unmute", "voice_deafen", "voice_undeafen", "voice_kick"}:
+        if _admin_is_everyone(target, action):
+            return await _voice_everyone(message, action, a_type, reason)
         member = await need_member()
         if member.voice is None or member.voice.channel is None:
             raise LookupError(f"{member.display_name} đang không ở trong voice")
