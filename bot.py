@@ -1187,7 +1187,8 @@ def person_context(user_id, include_tail=False):
     record = get_person(user_id, create=False)
     if record is None:
         return ""
-    real = record.get("real") or ""
+    # Vy / Hiếu: tên do boss dặn, coi như tên thật (không thì có lúc Zun bảo "chưa biết tên bà").
+    real = record.get("real") or (RESPECTED[user_id][0] if user_id in RESPECTED else "")
     lines = [f"[TRÍ NHỚ CỦA ZUN VỀ NGƯỜI ĐANG NHẮN — tên: {real or record['name']}]"]
     if real:
         lines.append(
@@ -5678,6 +5679,8 @@ async def ai_chat(gid, key, prompt, extra_context="", user_name="", image_blocks
                 + "\nDòng có ✅ là ĐÃ XẢY RA THẬT trên server (mute/đổi tên/role... đã ăn). "
                   "TUYỆT ĐỐI không chối, không nói 'chém thôi/chưa làm được'.]"
             )
+    if (is_owner_chat or is_respected) and ADMIN_HINT_RE.search(prompt or ""):
+        chat_rule += ADMIN_NO_FAKE_NOTE
     # Hỏi chuyện mute/ban/timeout: chỉ nói sự thật, không nhận vơ việc Zun không làm.
     # Xét cả 2 lượt ngay trước để câu nối kiểu "đang hỏi", "thế ai" vẫn giữ đúng chủ đề.
     mod_topic = " ".join(
@@ -6887,7 +6890,18 @@ ADMIN_INTENT_PROMPT = (
     '"đổi lại như cũ", "trả tên cũ", "về tên ban đầu"; khi đó BỎ nickname, TUYỆT ĐỐI không tự đoán tên cũ là gì). Họ đã NÓI RA TÊN CỤ THỂ ("đổi thành X", "lấy tên X") '
     'thì luôn điền nickname = X và KHÔNG đặt restore, kể cả khi X trùng một tên cũ.\n'
     '- pin_message / unpin_message: ghim/bỏ ghim tin đang được reply, không tham số.\n'
-    '- lock_channel / unlock_channel: khoá/mở kênh (chặn @everyone nhắn). Tham số: channel (bỏ trống = kênh hiện tại).\n'
+    '- lock_channel / unlock_channel: khoá/mở kênh ("mở khoá", "mở lại", "bỏ khoá", "gỡ khoá" = unlock_channel, KHÔNG phải '
+    'lock_channel). Kênh text = chặn mọi người NHẮN; kênh VOICE = chặn người ngoài VÀO voice '
+    '("khoá voice này", "không cho ai vào nữa"). Tham số: channel (bỏ trống = kênh hiện tại), keep_inside (kênh voice: mặc định '
+    'true = mấy người đang ngồi trong vẫn ra vào được; false khi họ bảo khoá cả người đang ở trong), allow (danh sách id / tên '
+    'người khác vẫn được vào hay nhắn, tuỳ chọn).\n'
+    '- voice_limit: đặt số người tối đa của một kênh voice ("giới hạn 3 người", "tăng tối đa lên 5", "cho voice này 2 slot"; '
+    '"bỏ giới hạn" = 0). Tham số: channel (bỏ trống = voice người ra lệnh đang ngồi), limit (số 0-99).\n'
+    '- channel_permission: cho / chặn / trả về mặc định quyền của MỘT người hay MỘT role trong MỘT kênh ("cho t quyền nhắn ở '
+    'kênh X", "chặn thằng A xem kênh Y", "cho role Mod vào voice Z", "ẩn kênh này với mọi người"). Tham số: channel (bỏ trống = '
+    'kênh hiện tại), target (id người) HOẶC role (tên role; "everyone" = tất cả mọi người), permissions (danh sách, chọn trong: '
+    '"view" xem kênh, "send" nhắn tin, "connect" vào voice, "speak" nói trong voice, "stream" bật cam / chia sẻ màn hình, '
+    '"react" thả emoji, "attach" gửi ảnh / tệp, "history" đọc tin cũ), allow (true = cho, false = chặn, null = trả về mặc định).\n'
     '- send_message: bảo bot nhắn hộ. Tham số: channel (bỏ trống = kênh hiện tại), content.\n'
     'ĐẠI TỪ trong lời người ra lệnh: "m", "mày", "bot", "zun", "bản thân m", "chính m" = BOT ZUN; '
     '"t", "tao", "tôi", "mình" (và "anh", "em" khi họ tự xưng) = CHÍNH NGƯỜI RA LỆNH. target luôn điền bằng id số '
@@ -6896,7 +6910,8 @@ ADMIN_INTENT_PROMPT = (
     'của bot bằng đúng tên đang hiện của người ra lệnh; "đổi tên t giống thằng A" = lấy tên đang hiện của A. Chỉ lấy '
     'nguyên chữ đó làm tên khi họ để nó trong ngoặc kép.\n'
     '"kênh này", "chat này", "voice này", "chat voice này", "phòng này", "ở đây" = KÊNH ĐANG NHẮN ghi trong ngữ cảnh: '
-    'điền đúng tên kênh đó vào name / channel. Tên mới của kênh hay role mà là "tên t", "tên tôi", "tên tao" thì điền '
+    'điền đúng tên kênh đó vào name / channel. "voice t đang ngồi", "voice tôi đang voice", "phòng t đang ở" = kênh voice '
+    'người ra lệnh đang ngồi ghi trong ngữ cảnh. Tên mới của kênh hay role mà là "tên t", "tên tôi", "tên tao" thì điền '
     'đúng TÊN ĐANG HIỆN của người ra lệnh.\n'
     'Câu nối tiếp thiếu chủ ngữ ("đổi thành X", "thôi lấy tên Y") ngay sau khi vừa bàn / vừa đổi tên ai thì vẫn là '
     'set_nickname cho đúng người đó.\n'
@@ -6923,7 +6938,16 @@ ADMIN_HINT_RE = re.compile(
     r"(?i)(mute|unmute|\bban\b|unban|kick|timeout|role|slowmode|invite"
     r"|mời|\blink\b|tạo|xóa|xoá|đổi|rename|chuyển|danh mục|kênh|tab|câm|\bđá\b|đuổi"
     r"|hoàn tác|như cũ|tên cũ|trả lại|trả tên|cấm|gỡ|xử|phạt|quyền"
-    r"|\bmic\b|voice|ghim|khoá|khóa|biệt danh|\bnick\b|nhắn|dọn|spam|\bpin\b)"
+    r"|\bmic\b|voice|ghim|khoá|khóa|biệt danh|\bnick\b|nhắn|dọn|spam|\bpin\b"
+    r"|tăng|giảm|giới hạn|tối đa|\blimit\b|\bslot\b|cho phép|chặn|\bmở\b|\bẩn\b|số người)"
+)
+# Người được ra lệnh nhờ việc quản trị mà lượt này không trích ra được hành động nào: nói thật, không hứa suông.
+ADMIN_NO_FAKE_NOTE = (
+    "\n[Câu này có thể là nhờ Zun làm việc quản trị server (kênh, voice, role, quyền, tin nhắn). Trong lượt chat này Zun "
+    "KHÔNG làm được việc quản trị nào: việc nào làm được thì đã được làm và báo riêng rồi. Nên nếu đây đúng là nhờ làm một "
+    "việc như thế thì nói thật 1 câu là việc đó t chưa làm được / chưa biết làm; câu chưa rõ ý thì hỏi lại đúng chỗ chưa rõ. "
+    "CẤM hứa 'để t làm', 'oke để t set', 'để t coi'; CẤM nói như đã làm xong; CẤM đổ là thiếu quyền khi chưa thử; CẤM thuật "
+    "ngữ tiếng Anh kiểu permission overwrite, manage channels, user limit. Không phải nhờ việc quản trị thì bỏ qua đoạn này.]"
 )
 
 
@@ -6951,11 +6975,15 @@ def _admin_norm(s):
 _ADMIN_NOISE_WORDS = {"chat", "kenh", "tab", "channel", "phong", "room", "voice", "danh", "muc"}
 
 
-def _admin_find_channel(guild, name, kinds=None):
+def _is_voice_channel(channel):
+    return isinstance(channel, (discord.VoiceChannel, discord.StageChannel))
+
+
+def _admin_find_channel(guild, name, kinds=None, only=None):
     name_n = _admin_norm(name)
     if not name_n:
         return None
-    pool = [c for c in guild.channels if kinds is None or isinstance(c, kinds)]
+    pool = [c for c in guild.channels if (kinds is None or isinstance(c, kinds)) and (only is None or only(c))]
 
     def lookup(query):
         if not query:
@@ -6996,6 +7024,55 @@ ADMIN_AUTHOR_NAME_WORDS = {
     "t", "tao", "toi", "tui", "ten t", "ten tao", "ten toi", "ten tui", "ten minh", "ten cua t", "ten cua tao",
     "ten cua toi", "ten cua tui", "ten boss",
 }
+
+
+_UNLOCK_WORD_RE = re.compile(r"(?i)(?<!\w)(?:mở|mo|bỏ|bo|gỡ|go|tháo|thao)\s+(?:lại\s+)?(?:khoá|khóa|khoa|lại|lai|kênh|kenh|voice|phòng|phong)(?!\w)|unlock")
+_MY_VOICE_RE = re.compile(r"\b(?:dang ngoi|dang voice|dang o|dang trong|cua t|cua toi|cua tao|cua tui)\b")
+
+
+def _admin_pick_channel(message, name, voice_only=False):
+    """Kênh cho một lệnh: theo tên; bỏ trống / 'kênh này' = kênh đang nhắn; lệnh chỉ dành cho voice mà đang nhắn ở
+    kênh text thì lấy voice người ra lệnh đang ngồi. Không ra thì None."""
+    here = message.channel
+    my_voice = getattr(getattr(message.author, "voice", None), "channel", None)
+    name_n = _admin_norm(name)
+    if name_n and _MY_VOICE_RE.search(name_n):
+        return my_voice or (here if _is_voice_channel(here) or not voice_only else None)
+    if name_n and name_n not in ADMIN_HERE_WORDS:
+        found = _admin_find_channel(message.guild, name, only=_is_voice_channel if voice_only else None)
+        if found is None and not voice_only:
+            found = _admin_channel_or_here(message, name)
+        return found
+    if voice_only and not _is_voice_channel(here):
+        return my_voice
+    return here
+
+
+ADMIN_PERM_NAMES = {
+    "view": ("view_channel", "xem kênh"), "send": ("send_messages", "nhắn tin"), "connect": ("connect", "vào voice"),
+    "speak": ("speak", "nói trong voice"), "stream": ("stream", "bật cam / chia sẻ màn hình"),
+    "react": ("add_reactions", "thả emoji"), "attach": ("attach_files", "gửi ảnh / tệp"),
+    "history": ("read_message_history", "đọc tin cũ"),
+}
+ADMIN_PERM_ALIASES = {
+    "view_channel": "view", "read": "view", "see": "view", "xem": "view", "send_messages": "send", "write": "send",
+    "chat": "send", "message": "send", "nhan": "send", "nhan tin": "send", "gui tin nhan": "send", "join": "connect",
+    "vao": "connect", "talk": "speak", "noi": "speak", "video": "stream", "camera": "stream", "share": "stream",
+    "add_reactions": "react", "reaction": "react", "emoji": "react", "attach_files": "attach", "file": "attach",
+    "image": "attach", "read_message_history": "history",
+}
+ADMIN_EVERYONE_WORDS = {"everyone", "moi nguoi", "tat ca", "all", "tat ca moi nguoi", "ai cung"}
+
+
+def _admin_flag(value, default=None):
+    """true / false / null trong JSON của AI (kể cả khi nó viết thành chữ)."""
+    if value in (True, 1) or str(value).strip().lower() in {"true", "yes", "1", "allow", "cho"}:
+        return True
+    if value in (False, 0) or str(value).strip().lower() in {"false", "no", "0", "deny", "chan"}:
+        return False
+    if value is None and default is not None:
+        return default
+    return None if value is None or str(value).strip().lower() in {"null", "none", "default", "reset", ""} else default
 
 
 def _admin_channel_or_here(message, name):
@@ -7539,11 +7616,113 @@ async def _run_admin_action(message, action):
         await ref_msg.unpin(reason=reason)
         return "✅ đã bỏ ghim tin đó"
     if a_type in {"lock_channel", "unlock_channel"}:
-        ch = _admin_find_channel(guild, action.get("channel"), kinds=discord.TextChannel) or message.channel
+        ch = _admin_pick_channel(message, action.get("channel"))
+        if ch is None:
+            raise LookupError(f'không có kênh tên "{action.get("channel")}"')
+        locking = a_type == "lock_channel"
+        if _UNLOCK_WORD_RE.search(message.content or ""):
+            locking = False                                   # AI lỡ trích "mở khoá" thành khoá: theo đúng chữ người ta nói
+        voice = _is_voice_channel(ch)
+        field = "connect" if voice else "send_messages"      # voice: chặn VÀO; text: chặn NHẮN
         overwrite = ch.overwrites_for(guild.default_role)
-        overwrite.send_messages = False if a_type == "lock_channel" else None
-        await ch.set_permissions(guild.default_role, overwrite=overwrite, reason=reason)
-        return f"✅ đã {'khoá' if a_type == 'lock_channel' else 'mở'} kênh #{ch.name}"
+        setattr(overwrite, field, False if locking else None)
+        if voice and not locking and overwrite.send_messages is False:
+            overwrite.send_messages = None                    # bản cũ khoá voice bằng cách chặn nhắn: mở thì trả lại luôn
+        await ch.set_permissions(guild.default_role, overwrite=overwrite if not overwrite.is_empty() else None, reason=reason)
+        label = f"voice {ch.name}" if voice else f"kênh #{ch.name}"
+        if not locking:
+            for holder, held in list(ch.overwrites.items()):
+                if hasattr(holder, "display_name") and getattr(held, field) is True:
+                    setattr(held, field, None)                # gỡ phần cho riêng từng người lúc khoá
+                    await ch.set_permissions(holder, overwrite=None if held.is_empty() else held, reason=reason)
+            return f"✅ đã mở lại {label}, " + ("ai cũng vào được" if voice else "mọi người nhắn lại được")
+        people = []
+        if voice and _admin_flag(action.get("keep_inside"), True):
+            people += [m for m in getattr(ch, "members", []) if not m.bot]
+        allow_list = action.get("allow") or []
+        for raw_name in ([allow_list] if isinstance(allow_list, (str, int)) else list(allow_list))[:10]:
+            found = await _admin_find_member(message, str(raw_name))
+            if found is not None:
+                people.append(found)
+        kept = {}
+        for person in people:
+            if person.id in kept:
+                continue
+            held = ch.overwrites_for(person)
+            setattr(held, field, True)
+            await ch.set_permissions(person, overwrite=held, reason=reason)
+            kept[person.id] = plain_name(person.display_name)
+        said = f"✅ đã khoá {label}: " + ("người ngoài không vào được nữa" if voice else "mọi người không nhắn được nữa")
+        if kept:
+            said += f", riêng {', '.join(kept.values())} vẫn " + ("ra vào được" if voice else "nhắn được")
+        leaks = [
+            holder.name for holder, held in ch.overwrites.items()
+            if not hasattr(holder, "display_name") and holder != guild.default_role and getattr(held, field) is True
+        ]
+        if leaks:
+            said += f" (role {', '.join(leaks[:4])} được cho riêng ở kênh này nên vẫn " + ("vào" if voice else "nhắn") + " được)"
+        return said
+    if a_type == "voice_limit":
+        ch = _admin_pick_channel(message, action.get("channel"), voice_only=True)
+        if ch is None:
+            if str(action.get("channel") or "").strip():
+                raise LookupError(f'không có kênh voice tên "{action.get("channel")}"')
+            raise LookupError("không biết kênh voice nào, người bảo đang không ngồi voice: cần nói tên kênh voice")
+        try:
+            limit = max(0, min(int(str(action.get("limit")).strip()), 99))
+        except (ValueError, TypeError):
+            raise LookupError("thiếu số người tối đa")
+        old = getattr(ch, "user_limit", 0) or 0
+        await ch.edit(user_limit=limit, reason=reason)
+        before = f"trước là {old}" if old else "trước không giới hạn"
+        if limit == 0:
+            return f"✅ đã bỏ giới hạn số người của voice {ch.name} ({before})"
+        return f"✅ đã đặt voice {ch.name} tối đa {limit} người ({before})"
+    if a_type == "channel_permission":
+        ch = _admin_pick_channel(message, action.get("channel"))
+        if ch is None:
+            raise LookupError(f'không có kênh tên "{action.get("channel")}"')
+        wanted = action.get("permissions") or action.get("permission") or []
+        wanted = [wanted] if isinstance(wanted, str) else list(wanted)
+        fields, labels = [], []
+        for item in wanted[:8]:
+            code = _admin_norm(str(item)).replace(" ", "_")
+            code = code if code in ADMIN_PERM_NAMES else ADMIN_PERM_ALIASES.get(code) or ADMIN_PERM_ALIASES.get(code.replace("_", " "))
+            if code not in ADMIN_PERM_NAMES:
+                raise LookupError(f'chưa biết chỉnh quyền "{item}" (mới biết: xem kênh, nhắn tin, vào voice, nói, bật cam, thả emoji, gửi tệp, đọc tin cũ)')
+            if ADMIN_PERM_NAMES[code][0] not in fields:
+                fields.append(ADMIN_PERM_NAMES[code][0])
+                labels.append(ADMIN_PERM_NAMES[code][1])
+        if not fields:
+            raise LookupError("thiếu tên quyền cần chỉnh (xem kênh, nhắn tin, vào voice, nói...)")
+        allow = _admin_flag(action.get("allow"), True) if "allow" not in action else _admin_flag(action.get("allow"))
+        role_name = str(action.get("role") or "").strip()
+        if role_name:
+            if _admin_norm(role_name) in ADMIN_EVERYONE_WORDS:
+                holder, who = guild.default_role, "mọi người"
+            else:
+                holder = _admin_find_role(guild, role_name)
+                if holder is None:
+                    raise LookupError(f'không có role tên "{role_name}"')
+                who = f"role {holder.name}"
+        else:
+            if not str(target).strip():
+                raise LookupError("không biết chỉnh quyền cho ai, cần nói tên người hoặc role")
+            holder = await need_member()
+            if allow is False and holder.id in PROTECTED_IDS and holder.id != message.author.id and not is_owner(message.author):
+                raise LookupError(f"{holder.display_name} là người t không được đụng vào, việc này phải boss bảo")
+            who = plain_name(holder.display_name)
+        held = ch.overwrites_for(holder)
+        for field in fields:
+            setattr(held, field, allow)
+        await ch.set_permissions(holder, overwrite=None if held.is_empty() else held, reason=reason)
+        where = f"voice {ch.name}" if _is_voice_channel(ch) else f"kênh #{ch.name}"
+        things = ", ".join(labels)
+        if allow is True:
+            return f"✅ đã cho {who} quyền {things} ở {where}"
+        if allow is False:
+            return f"✅ đã chặn {who} {things} ở {where}"
+        return f"✅ đã trả quyền {things} của {who} ở {where} về mặc định"
     if a_type == "send_message":
         ch = _admin_find_channel(guild, action.get("channel"), kinds=discord.TextChannel) or message.channel
         text = str(action.get("content") or "").strip()
@@ -7566,8 +7745,13 @@ async def _run_admin_action(message, action):
 ADMIN_PARSE_TIMEOUT = 25
 
 
+def _admin_author_voice_name(message):
+    channel = getattr(getattr(message.author, "voice", None), "channel", None)
+    return f'"{channel.name}"' if channel is not None else "(không ngồi voice nào)"
+
+
 def _admin_channel_kind(channel):
-    if isinstance(channel, (discord.VoiceChannel, discord.StageChannel)):
+    if _is_voice_channel(channel):
         return "kênh voice"
     if isinstance(channel, discord.Thread):
         return "luồng"
@@ -7589,6 +7773,7 @@ async def parse_owner_admin_actions(message, prompt, ref=None, pending=None):
         f"Người ra lệnh: id {message.author.id}, tên đang hiện: {message.author.display_name}\n"
         f"Giờ Việt Nam lúc này: {_vn(time.time()).strftime('%H:%M')}\n"
         f"Kênh đang nhắn: \"{getattr(message.channel, 'name', '') or ''}\" ({_admin_channel_kind(message.channel)})\n"
+        f"Người ra lệnh đang ngồi voice: {_admin_author_voice_name(message)}\n"
         f"Tin nhắn chủ server: {prompt}"
     )
     if pending:
@@ -7607,7 +7792,7 @@ async def parse_owner_admin_actions(message, prompt, ref=None, pending=None):
         )
     # Hội thoại gần đây để hiểu yêu cầu NỐI TIẾP: "đổi lại đi", "xoá cái vừa tạo", "thôi như cũ"...
     mem_key = (message.channel.id, message.author.id)
-    recent = [m for m in list(memory[mem_key])[-8:] if isinstance(m.get("content"), str)]
+    recent = [m for m in list(memory[mem_key])[-14:] if isinstance(m.get("content"), str)]
     if recent:
         convo = "\n".join(
             f'{"Boss" if m["role"] == "user" else "Zun"}: {m["content"][:300]}' for m in recent
@@ -7618,8 +7803,20 @@ async def parse_owner_admin_actions(message, prompt, ref=None, pending=None):
         context += "\nViệc quản trị Zun ĐÃ LÀM THẬT gần đây ở kênh này (mới nhất ở cuối):\n" + "\n".join(
             f"- {text}" for text in done_before
         )
-    # Cho AI thấy tên THẬT trong server để trích đúng ("chat chung" -> kênh 'chung').
+    # Việc vừa làm ở KÊNH KHÁC của server (ra lệnh ở chat voice rồi sang chat chung nói tiếp "mở lại đi").
     guild = message.guild
+    cutoff = time.time() - 1800
+    get_channel = getattr(guild, "get_channel", None) or (lambda _cid: None)
+    elsewhere = sorted(
+        (ts, getattr(get_channel(cid), "name", ""), text)
+        for cid, items in list(admin_action_log.items()) if cid != message.channel.id and get_channel(cid) is not None
+        for ts, text in list(items)[-4:] if ts >= cutoff
+    )[-4:]
+    if elsewhere:
+        context += "\nViệc quản trị Zun ĐÃ LÀM THẬT trong 30 phút qua ở kênh khác (mới nhất ở cuối):\n" + "\n".join(
+            f"- ở kênh {name}: {text}" for _ts, name, text in elsewhere
+        )
+    # Cho AI thấy tên THẬT trong server để trích đúng ("chat chung" -> kênh 'chung').
     text_names = ", ".join(c.name for c in guild.text_channels[:40])
     voice_names = ", ".join(c.name for c in guild.voice_channels[:15])
     category_names = ", ".join(c.name for c in guild.categories[:15])
