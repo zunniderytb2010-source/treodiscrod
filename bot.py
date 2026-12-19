@@ -6326,6 +6326,30 @@ def purge_clock_ts(value, now=None, part=""):
     return best
 
 
+PURGE_NO_PERM_NOTE = "tin của người khác CHƯA xoá được vì Zun chưa có quyền Manage Messages (Quản lý tin nhắn) ở kênh này"
+PURGE_OWN_MAX = 40                   # thiếu quyền thì phải xoá từng tin của mình, giới hạn cho khỏi dính rate-limit
+
+
+async def purge_or_own(message, check, limit=200, after=None):
+    """Xoá tin theo check. Thiếu quyền Quản lý tin nhắn thì chỉ xoá được tin của chính Zun.
+    Trả (danh sách tin đã xoá, True nếu bị thiếu quyền)."""
+    me = message.guild.me
+    if message.channel.permissions_for(me).manage_messages:
+        return await message.channel.purge(limit=limit, check=check, after=after), False
+    gone = []
+    async for old in message.channel.history(limit=limit, after=after):
+        if old.author.id != me.id or not check(old):
+            continue
+        try:
+            await old.delete()
+            gone.append(old)
+        except discord.HTTPException:
+            pass
+        if len(gone) >= PURGE_OWN_MAX:
+            break
+    return gone, True
+
+
 _reply_vanish = set()                # id tin ra lệnh đã bị xoá theo yêu cầu: câu báo của Zun tự biến mất sau vài giây
 _ADMIN_NAME_LEAD_RE = re.compile(r"^(?:thang|con|dua|ban|thk|tk|ong|ba|anh|chi|em|be|nguoi ten|ten)\s+")
 _NICK_RESTORE_WORD_RE = re.compile(r"cũ|ban đầu|lúc đầu|trước|gốc|hoàn tác|như xưa|\bundo\b", re.IGNORECASE)
@@ -6597,13 +6621,15 @@ async def _run_admin_action(message, action):
                 if only is not None and m.author.id != only.id:
                     return False
                 return not needle or needle in (m.content or "").lower()
-            purged = await message.channel.purge(
-                limit=CHAT_PURGE_SINCE_MAX, check=_since_check,
+            purged, no_perm = await purge_or_own(
+                message, _since_check, limit=CHAT_PURGE_SINCE_MAX,
                 after=datetime.datetime.fromtimestamp(since_ts - 1, datetime.timezone.utc),
             )
             if any(m.id == message.id for m in purged):
                 _reply_vanish.add(message.id)
             span = _vn(since_ts).strftime("%H:%M") + (f" tới {_vn(until_ts).strftime('%H:%M')}" if until_ts else " trở đi")
+            if no_perm:
+                return f"✅ đã xoá {len(purged)} tin của chính Zun từ {span}; {PURGE_NO_PERM_NOTE}"
             return f"✅ đã xoá {len(purged)} tin trong kênh từ {span}" + (f" của {plain_name(only.display_name)}" if only else "")
         if scope in {"chat_with_bot", "conversation", "chat", "test"} or (include_command and not action.get("target")):
             # Cả đoạn qua lại giữa người ra lệnh và Zun: lùi dần tới khi hai bên ngừng nhắn quá CHAT_PURGE_GAP.
@@ -6626,14 +6652,16 @@ async def _run_admin_action(message, action):
                     break
             if not ids:
                 raise LookupError("không thấy tin nào của hai đứa mình vừa rồi để xoá")
-            purged = await message.channel.purge(limit=400, check=lambda m: m.id in ids)
-            if include_command:
+            purged, no_perm = await purge_or_own(message, lambda m: m.id in ids, limit=400)
+            if any(m.id == message.id for m in purged):
                 _reply_vanish.add(message.id)
             mine = sum(1 for m in purged if bot.user and m.author.id == bot.user.id)
+            if no_perm:
+                return f"✅ đã xoá {len(purged)} tin của chính Zun trong đoạn vừa nhắn qua lại; {PURGE_NO_PERM_NOTE}"
             return (
                 f"✅ đã xoá {len(purged)} tin của đoạn vừa nhắn qua lại ({len(purged) - mine} tin của "
                 f"{plain_name(message.author.display_name)}, {mine} tin của Zun)"
-                + (", kể cả tin ra lệnh" if include_command else "")
+                + (", kể cả tin ra lệnh" if message.id in _reply_vanish else "")
             )
         member = None
         if action.get("target"):
@@ -6659,9 +6687,11 @@ async def _run_admin_action(message, action):
                 return False
             state["left"] -= 1
             return True
-        purged = await message.channel.purge(limit=200, check=_purge_check)
-        if include_command:
+        purged, no_perm = await purge_or_own(message, _purge_check)
+        if any(m.id == message.id for m in purged):
             _reply_vanish.add(message.id)
+        if no_perm:
+            return f"✅ đã xoá {len(purged)} tin của chính Zun; {PURGE_NO_PERM_NOTE}"
         return f"✅ đã xoá {len(purged)} tin nhắn"
     if a_type == "create_invite":
         fallback = message.channel.parent if isinstance(message.channel, discord.Thread) else message.channel
@@ -6852,7 +6882,8 @@ async def run_owner_admin_actions(message, prompt, actions):
         try:
             # Discord rate-limit (vd đổi tên kênh 2 lần/10 phút) làm discord.py ngủ chờ
             # cả chục phút -> bot treo "đang nhập". Quá 15s là huỷ, báo thẳng.
-            results.append(await asyncio.wait_for(_run_admin_action(message, action), timeout=15))
+            slow = str(action.get("type") or "").strip().lower() in {"delete_messages", "purge"}
+            results.append(await asyncio.wait_for(_run_admin_action(message, action), timeout=60 if slow else 15))
         except asyncio.TimeoutError:
             results.append(
                 f"❌ '{action.get('type')}' bị Discord rate-limit giữ lại "
@@ -6874,6 +6905,9 @@ async def run_owner_admin_actions(message, prompt, actions):
         done = "; ".join(item.replace("✅ đã ", "", 1).replace("✅", "").strip() for item in results)
         rule = None if kinds <= MOD_PEOPLE_ACTIONS else SAY_VOICE_RULE
         said = await human_mod_line(message, prompt, done, summary, rule=rule)
+        if "CHƯA xoá được" in summary and "quyền" not in said.lower():
+            # Câu nói tự nhiên lỡ bỏ mất ý chính: phải cho người ta biết vì sao tin của họ còn nguyên.
+            said = f"{said}\ntin của người khác t chưa xoá được, t chưa có quyền Manage Messages ở kênh này"
     if message.id in _reply_vanish:
         # Người ta bảo dọn sạch kể cả tin ra lệnh: không reply vào tin đã xoá, báo 1 câu rồi tự dọn luôn.
         _reply_vanish.discard(message.id)
