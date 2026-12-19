@@ -617,12 +617,38 @@ _FACTS_END = BASE_PERSONA.find("\n\nVí dụ đúng giọng:")
 PERSONA_FACTS = BASE_PERSONA[_FACTS_AT:_FACTS_END] if 0 <= _FACTS_AT < _FACTS_END else ""
 
 
+# Người ta chọn chữ nào thì có lý do của chữ đó: "oánh" là đùa, đổi thành "đánh" nghe thành doạ thật.
+THEIR_WORDS_RULE = (
+    "CHỮ CỦA NGƯỜI TA: khi nhắc lại một ý trong câu người ta vừa nhắn thì dùng lại ĐÚNG chữ họ viết, kể cả chữ viết lái, "
+    "viết đùa, tiếng lóng (họ viết 'oánh' thì nói 'oánh', 'chửi iu' thì 'chửi iu', 'đớp' thì 'đớp'). KHÔNG tự đổi sang từ "
+    "chuẩn, từ sách vở hay từ nặng hơn. Câu đùa nhẹ của họ thì giữ nguyên độ nhẹ, không biến thành lời doạ."
+)
+# Lưới an toàn: model vẫn hay "sửa chính tả" hộ. Chữ nhẹ người ta dùng -> chữ nặng model hay đổi sang.
+SOFT_WORD_PAIRS = (("oánh", "đánh"), ("uýnh", "đánh"), ("quánh", "đánh"), ("wánh", "đánh"))
+
+
+def keep_their_words(prompt, answer):
+    """Người ta nói 'oánh' mà Zun nhắc lại thành 'đánh' thì trả về đúng chữ của họ."""
+    if not prompt or not answer:
+        return answer
+    said = prompt.lower()
+    for soft, hard in SOFT_WORD_PAIRS:
+        if not re.search(rf"(?<!\w){soft}(?!\w)", said) or re.search(rf"(?<!\w){hard}(?!\w)", said):
+            continue
+        answer = re.sub(
+            rf"(?<!\w){hard}(?!\w)",
+            lambda m: soft.capitalize() if m.group(0)[0].isupper() else soft,
+            answer, flags=re.IGNORECASE,
+        )
+    return answer
+
+
 def build_system(gid, girlfriend=False):
     if girlfriend:
         # Với Nấm: bỏ hẳn phần luật láo/cà khịa và mood, chỉ giữ thông tin cá nhân của Zun.
-        return GF_BASE_PERSONA + ("\n\n" + PERSONA_FACTS if PERSONA_FACTS else "")
+        return GF_BASE_PERSONA + ("\n\n" + PERSONA_FACTS if PERSONA_FACTS else "") + "\n\n" + THEIR_WORDS_RULE
     mood = guild_mood.get(gid, "normal")
-    return BASE_PERSONA + "\n\n" + MOOD_PROMPTS[mood]
+    return BASE_PERSONA + "\n\n" + MOOD_PROMPTS[mood] + "\n\n" + THEIR_WORDS_RULE
 
 
 # ==================== TRÍ NHỚ + XƯNG HÔ RIÊNG TỪNG NGƯỜI ====================
@@ -2913,7 +2939,7 @@ async def human_mod_line(message, prompt, done, fallback, rule=None):
             max_tokens=90, temperature=0.95, owner=is_owner(message.author), zai_model=ZAI_CHAT_MODEL,
         )
         line = _ANY_TAG_RE.sub("", clean_answer(raw) or "").replace("✅", "").strip()
-        line = (line.splitlines() or [""])[0].strip()[:220]
+        line = keep_their_words(prompt, (line.splitlines() or [""])[0].strip()[:220])
         if line and not _MOD_REPORT_RE.search(line):
             return line
         log.info("Câu sau khi xử người vẫn ra giọng thông báo, bỏ: %r", line[:80])
@@ -5342,6 +5368,8 @@ async def ai_chat(gid, key, prompt, extra_context="", user_name="", image_blocks
                 answer = re.split(r"(?<=[^,]),\s+em\b.*\?*$|[.!]\s+", first, maxsplit=1)[0].rstrip(" ,.") or first
         else:
             answer = randomize_sao(answer)
+    if not code_mode:
+        answer = keep_their_words(prompt, answer)
     memory[key].append({"role": "user", "content": prompt[:2000]})
     memory_limit = 4000 if code_mode else 2000
     memory[key].append({"role": "assistant", "content": answer[:memory_limit]})
@@ -6294,6 +6322,7 @@ CHAT_PURGE_GAP_SECONDS = 15 * 60     # hai bên ngừng nhắn quá 15 phút coi
 CHAT_PURGE_MAX_SECONDS = 3 * 3600    # không lùi quá 3 tiếng
 CHAT_PURGE_MAX_MESSAGES = 100
 _PURGE_SELF_RE = re.compile(r"(?:kể )?cả tin (?:này|nhắn này|t vừa|tao vừa|vừa nhắn)|luôn tin này")
+_PURGE_THIS_RE = re.compile(r"(?:tin|câu|dòng|cái|lệnh)(?: nhắn)? (?:này|vừa)|(?:t|tao|tôi) vừa (?:nhắn|gõ|nói)")
 _PURGE_ALL_RE = re.compile(r"nãy giờ|nãy h\b|(?:hết|tất cả|toàn bộ)[^\n]{0,25}(?:test|thử) bot|đoạn (?:test|thử)|(?:t|tao|tôi) (?:với|và) (?:m|mày|bot|zun)")
 _PURGE_SINCE_RE = re.compile(r"từ\s+(?:lúc\s+)?(\d{1,2})\s*(?:h|g|giờ|:)\s*(\d{1,2})?\s*(sáng|trưa|chiều|tối|đêm)?", re.IGNORECASE)
 CHAT_PURGE_SINCE_MAX = 500           # xoá theo mốc giờ: tối đa 500 tin mỗi lần
@@ -6580,7 +6609,10 @@ async def _run_admin_action(message, action):
     if a_type in {"delete_messages", "purge"}:
         truthy = (True, "true", "True", 1)
         said_text = (message.content or "").lower()
-        include_command = action.get("include_command") in truthy or bool(_PURGE_SELF_RE.search(said_text))
+        # Tin ra lệnh chỉ bị xoá khi người ta NÓI RÕ ("kể cả tin này"): AI tự bật cờ mà câu không nhắc thì bỏ qua.
+        include_command = bool(_PURGE_SELF_RE.search(said_text)) or (
+            action.get("include_command") in truthy and bool(_PURGE_THIS_RE.search(said_text))
+        )
         scope = str(action.get("scope") or "").strip().lower()
         if not scope and not action.get("target") and not action.get("contains") and _PURGE_ALL_RE.search(said_text):
             scope = "chat_with_bot"  # AI quên điền scope nhưng người ta nói rõ "xoá hết ... nãy giờ"
