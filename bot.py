@@ -5356,8 +5356,8 @@ RULE_RESTORE = {"voice_mute", "voice_deafen", "voice_move", "nick_change", "role
 RULE_VOICE_EVENTS = {"voice_mute", "voice_deafen", "voice_move", "voice_join", "voice_leave"}
 RULE_SELF_CAN = {"nick_change", "voice_move"}      # việc người ta tự làm với chính mình được (và Discord không ghi nhật ký)
 RULE_COMMAND_TYPES = {"auto_rule", "cancel_auto_rule", "list_auto_rules"}
-RULE_OWNER_ONLY_ACTS = {"ban", "kick"}
-RULE_BANNED_ACTS = RULE_COMMAND_TYPES | {"delete_channel", "delete_role", "unban", "create_invite"}
+RULE_OWNER_ONLY_ACTS = {"ban", "kick", "delete_channel"}
+RULE_BANNED_ACTS = RULE_COMMAND_TYPES | {"delete_role", "unban", "create_invite"}
 _RULE_ECHO_OF = {
     "voice_mute": "voice_mute", "voice_deafen": "voice_deafen", "voice_move": "voice_move", "voice_kick": "voice_leave",
     "voice_disconnect": "voice_leave", "set_nickname": "nick_change", "add_role": "role_add", "remove_role": "role_remove",
@@ -5366,7 +5366,7 @@ _RULE_ECHO_OF = {
 RULE_OK_ACTS = {
     "voice_kick", "voice_mute", "voice_unmute", "voice_deafen", "voice_undeafen", "voice_move", "timeout", "untimeout", "kick", "ban",
     "add_role", "remove_role", "set_nickname", "send_message", "delete_trigger", "channel_permission", "lock_channel", "unlock_channel",
-    "voice_limit", "rename_channel", "slowmode",
+    "voice_limit", "rename_channel", "slowmode", "delete_channel",
 }
 _RULE_UNDO_WORDS = {"undo", "revert", "restore", "reverse", "lam nguoc lai", "hoan tac", "nhu cu"}
 _RULE_EVENT_WORDS = {
@@ -5385,7 +5385,7 @@ _RULE_ACT_VN = {
     "voice_kick": "đá khỏi voice", "voice_mute": "tắt mic", "voice_unmute": "mở mic", "voice_deafen": "tắt loa",
     "voice_undeafen": "mở loa", "voice_move": "kéo sang voice", "timeout": "cho im", "untimeout": "gỡ timeout", "kick": "kick khỏi server",
     "ban": "ban", "add_role": "gắn role", "remove_role": "gỡ role", "set_nickname": "đổi biệt danh", "send_message": "nhắn",
-    "delete_trigger": "xoá tin đó",
+    "delete_trigger": "xoá tin đó", "delete_channel": "xoá kênh voice",
 }
 _RULE_SAID_TIME = re.compile(r"\d|\b(?:phut|tieng|gio|ngay|hom nay|toi nay|nua)\b")
 _RULE_SAID_NEVER = re.compile(r"\b(?:mai|luon|vinh vien|hoai|suot|forever|never)\b|(?:toi|den|cho toi|cho den) (?:khi|luc)")
@@ -5616,11 +5616,22 @@ async def _rule_run(rule, guild, event, subject, info):
         "{channel}": getattr(info.get("channel"), "name", "") or "", "{old_channel}": getattr(info.get("old"), "name", "") or "",
         "{old_nick}": info.get("old_nick") or "",
     }
-    done = []
+    done, spent = [], False
     for raw in acts:
         act = _rule_fill(raw, words)
         act.setdefault("reason", reason)
         a_type = str(act.get("type") or "").lower()
+        if a_type == "delete_channel":
+            target = guild.get_channel(int(act.get("channel_id") or 0))
+            if target is None:
+                spent = True                           # kênh đã bị xoá tay từ trước: việc dặn hết nghĩa
+                continue
+            if getattr(info.get("old"), "id", 0) != target.id:
+                continue                               # rời một phòng khác, chưa phải phòng đã hẹn
+            await target.delete(reason=reason)
+            done.append(f"xoá kênh {target.name}")
+            spent = True
+            continue
         if a_type == "delete_trigger":
             trigger = info.get("message")
             if trigger is None or (subject.id in PROTECTED_IDS and not is_owner(author)):
@@ -5631,6 +5642,11 @@ async def _rule_run(rule, guild, event, subject, info):
         proxy = _RuleMessage(guild, author, here, mentions=[m for m in (subject, actor) if m])
         result = await asyncio.wait_for(_run_admin_action(proxy, act), timeout=15)
         done.append(result.replace("✅ đã ", "", 1)[:120])
+    if spent and rule in auto_rules:
+        auto_rules.remove(rule)                        # hẹn xoá kênh chỉ chạy một lần
+        _rule_fired.pop(rule["id"], None)
+        if not done:
+            done.append("bỏ việc dặn (kênh đã hẹn xoá không còn)")
     return "; ".join(done)
 
 
@@ -5898,8 +5914,24 @@ async def _rule_command(message, action, a_type):
                 raise LookupError(f"việc '{_RULE_ACT_VN.get(a, a)}' thì Zun không tự động làm được, phải có người bảo từng lần")
             if a not in RULE_OK_ACTS:
                 raise LookupError("chưa hiểu lúc chuyện đó xảy ra thì Zun cần làm gì, nói lại rõ việc cần làm")
+            if a == "delete_channel":
+                # HẸN XOÁ KÊNH (chỉ boss): chốt đúng một kênh voice có thật ngay lúc dặn và ghi id của nó, về sau chỉ xoá
+                # đúng kênh đó, một lần. Kênh chat thì không nhận hẹn (xoá là mất hết tin).
+                named = str(act.get("name") or act.get("channel") or "").strip()
+                target = _admin_find_channel(guild, named) if named else getattr(getattr(author, "voice", None), "channel", None)
+                if target is None:
+                    raise LookupError(f'không có kênh tên "{named}" để hẹn xoá' if named else "chưa rõ hẹn xoá kênh nào, nói tên kênh ra")
+                if not _is_voice_channel(target):
+                    raise LookupError("Zun chỉ nhận hẹn tự xoá kênh voice thôi; kênh chat xoá là mất hết tin nên phải bảo từng lần")
+                if not set(events) <= {"voice_leave", "voice_move"}:
+                    raise LookupError("hẹn xoá kênh thì Zun chỉ nhận kiểu: ai đó rời voice thì xoá kênh")
+                act.clear()
+                act.update({"type": "delete_channel", "channel_id": target.id, "channel": target.name})
         if not do:
             raise LookupError("chưa hiểu lúc chuyện đó xảy ra thì Zun cần làm gì")
+        if any(a["type"] == "delete_channel" for a in do):
+            events = ["voice_leave", "voice_move"]   # rời hẳn voice hay nhảy sang phòng khác đều là rời phòng đó
+            who = who or author.id
     if do != "undo" and all(
         _RULE_INVERSE.get(a["type"]) in events and str(a.get("target") or "") in ("{subject}", str(who)) and not a.get("nickname")
         for a in do
@@ -8808,7 +8840,7 @@ async def ai_chat(gid, key, prompt, extra_context="", user_name="", image_blocks
                 + "\nDòng có ✅ là ĐÃ XẢY RA THẬT trên server (mute/đổi tên/role... đã ăn). "
                   "TUYỆT ĐỐI không chối, không nói 'chém thôi/chưa làm được'.]"
             )
-    if (is_owner_chat or is_respected) and ADMIN_HINT_RE.search(prompt or ""):
+    if (is_owner_chat or is_respected) and (ADMIN_HINT_RE.search(prompt or "") or in_admin_thread(key[0], key[1])):
         chat_rule += ADMIN_NO_FAKE_NOTE
     # Hỏi chuyện mute/ban/timeout: chỉ nói sự thật, không nhận vơ việc Zun không làm.
     # Xét cả 2 lượt ngay trước để câu nối kiểu "đang hỏi", "thế ai" vẫn giữ đúng chủ đề.
@@ -10087,9 +10119,11 @@ async def on_message(message):
         # (huỷ chat), không thì lấy câu chat — chỉ chờ 1 lượt AI thay vì 2 lượt nối đuôi.
         admin_task = None
         pending_ask = take_pending_ask(message.channel.id, message.author.id) if message.guild else None
-        if can_command(message.author) and message.guild and (
-            owner_convo_check or pending_ask or ADMIN_HINT_RE.search(prompt or "")
-        ):
+        admin_thread = bool(message.guild) and in_admin_thread(message.channel.id, message.author.id)
+        admin_hint = bool(pending_ask or ADMIN_HINT_RE.search(prompt or ""))
+        if can_command(message.author) and message.guild and (owner_convo_check or admin_hint or admin_thread):
+            if admin_hint:
+                touch_admin_thread(message.channel.id, message.author.id)
             admin_task = asyncio.create_task(parse_owner_admin_actions(message, prompt, ref, pending=pending_ask))
         chat_task = asyncio.create_task(ai_chat(
             gid,
@@ -10125,6 +10159,34 @@ async def on_message(message):
             return  # boss đang nói với người kia, bot không chen
         try:
             answer = await chat_task
+            if (message.guild and can_command(message.author) and answer != SILENT_REPLY
+                    and claims_server_action(answer, admin_thread)):
+                # Câu chat nói "làm r" trong khi lượt này chưa có việc nào chạy: đọc lại xem có phải lệnh không. Phải thì làm
+                # thật; không ra việc gì thì đổi sang câu nói thật là chưa làm.
+                late = []
+                if admin_task is None:
+                    try:
+                        late, _ = await parse_owner_admin_actions(message, prompt, ref)
+                    except Exception as exc:
+                        log.warning("Đọc lại lệnh lỗi (%s)", type(exc).__name__)
+                said_before = answer
+                if memory[key] and memory[key][-1].get("content") == answer[:2000]:
+                    memory[key].pop()                      # bỏ câu nói sai khỏi trí nhớ hội thoại
+                    if late and memory[key] and memory[key][-1].get("role") == "user":
+                        memory[key].pop()
+                if late:
+                    log.info("Câu chat nói đã làm %r mà chưa làm: đọc lại ra %s việc, làm thật", said_before[:80], len(late))
+                    await run_owner_admin_actions(message, prompt, late)
+                    return
+                log.info("Câu chat nói như đã làm việc trên server mà chưa làm gì, đổi câu: %r", said_before[:120])
+                answer = await human_mod_line(
+                    message, prompt,
+                    "Zun CHƯA làm gì trên server ở lượt này (chưa đổi tên, chưa tạo, chưa xoá, chưa chỉnh gì): chưa rõ cần làm "
+                    "việc gì, với kênh / role / người nào, đổi thành gì. Hỏi lại đúng chỗ chưa rõ đó",
+                    "t chưa làm gì đâu, nói rõ lại m muốn đổi cái gì thành gì coi",
+                    rule=FAIL_VOICE_RULE, label="Việc CHƯA làm được, lý do thật",
+                )
+                memory[key].append({"role": "assistant", "content": answer[:2000]})
             if relay_to is not None and answer != SILENT_REPLY:
                 await send_relay(message, ref, relay_to, answer)
             else:
@@ -10203,7 +10265,8 @@ ADMIN_INTENT_PROMPT = (
     '- auto_rule: DẶN TRƯỚC để bot TỰ LÀM mỗi khi có chuyện xảy ra VỀ SAU. Dấu hiệu: "bất cứ ai / bất kỳ ai / ai mà / hễ / mỗi khi / '
     'cứ ... là / từ giờ / lần sau / tự động ... thì ...". Vd "bất cứ ai tắt loa hoặc mic t thì mở lại giúp t", "ai đổi tên t thì đổi lại", '
     '"ai kéo t sang voice khác thì kéo t về", "thằng X mà vào voice này thì đá ra", "ai mới vào server thì gắn role Mem", "ai nhắn chữ abc '
-    'thì xoá". Câu kiểu này KHÔNG phải làm ngay một lần: chỉ trả đúng 1 auto_rule, không kèm voice_unmute / set_nickname... Viết PHẲNG '
+    'thì xoá", "nào t out voice thì xoá kênh afk" (on ["voice_leave"], who = người đó, do [{"type":"delete_channel","name":"tên kênh voice"}]). '
+    'Câu kiểu này KHÔNG phải làm ngay một lần: chỉ trả đúng 1 auto_rule, không kèm voice_unmute / set_nickname... Viết PHẲNG '
     'như mọi action khác, vd {"type": "auto_rule", "on": ["voice_mute", "voice_deafen"], "who": "<id người ra lệnh>", "do": "undo"}. Tham số:\n'
     '  on: DANH SÁCH sự kiện cần canh, chỉ lấy trong: voice_mute (bị tắt mic), voice_deafen (bị tắt loa / tắt tiếng / tắt nghe), '
     'voice_move (bị kéo, chuyển sang voice khác), voice_join (vào một voice), voice_leave (rời hoặc bị đá khỏi voice), nick_change (bị đổi '
@@ -10247,6 +10310,12 @@ ADMIN_INTENT_PROMPT = (
     "CHỦ SERVER CÓ TOÀN QUYỀN trên server của họ: yêu cầu cấp/gỡ role KỂ CẢ role admin/mod, ban, xoá kênh, "
     "xoá tin... đều HỢP LỆ và phải trích thành action đầy đủ. Việc của bạn CHỈ là trích xuất chính xác, "
     "KHÔNG phán xét, KHÔNG từ chối hộ, KHÔNG bỏ sót action vì thấy 'nhạy cảm'.\n"
+    'Zun VỪA ĐỀ NGHỊ làm một việc hoặc đưa ra mấy lựa chọn (vd "m thích cái nào tui thêm vào tên kênh") mà người ra lệnh '
+    'chọn một cái, hoặc bảo "ngẫu nhiên đi", "cái nào cũng được", "tuỳ m", "ừ làm đi": đó LÀ LỆNH làm việc vừa đề nghị. Tự chọn '
+    'giùm khi họ bảo tuỳ, rồi trả action đầy đủ. Vd vừa tạo kênh voice "afk", Zun đưa ra các ký tự trang trí, người ra lệnh '
+    'nói "ngẫu nhiên đi" -> {"actions":[{"type":"rename_channel","name":"afk","new_name":"✦ afk ✦"}], "to_bot": true}. '
+    'Kênh / role được nói tới là cái vừa nhắc hoặc vừa tạo gần nhất trong hội thoại. Trang trí tên = giữ nguyên tên cũ, thêm '
+    'ký tự trang trí quanh nó.\n'
     'QUAN TRỌNG: yêu cầu NỐI TIẾP kiểu "đổi lại đi", "hoàn tác", "xoá cái vừa tạo", "thôi trả về như cũ" '
     "vẫn LÀ hành động quản trị: dựa vào hội thoại ngay trước đó để suy ra hành động cụ thể "
     '(vd vừa đổi tên kênh "chung" thành "chat gay", chủ nói "đổi lại đi" -> '
@@ -10265,6 +10334,45 @@ ADMIN_HINT_RE = re.compile(
     r"|bất cứ ai|bất kỳ ai|\bhễ\b|mỗi khi|mỗi lần|từ giờ|lần sau|tự động|\bcanh\b|\bdặn\b|\bloa\b|\bai\b[^?]{2,40}\bthì\b"
     r"|\bkéo\b|\blôi\b|\bbế\b|\bxách\b|\btống\b|\bđem\b|\bđẩy\b|\blùa\b|\bquăng\b)"
 )
+# MẠCH LỆNH: vừa bảo Zun làm việc trên server (hoặc Zun vừa làm xong) thì trong 10 phút, câu nối tiếp của chính người đó
+# ở kênh đó ("ngẫu nhiên đi", "cái thứ 2", "ừ làm đi") vẫn được đưa qua bộ đọc lệnh dù không có từ khoá nào.
+ADMIN_THREAD_SECONDS = 10 * 60
+_admin_thread = {}                    # (id kênh, id người) -> lần gần nhất có lệnh / có việc vừa làm
+
+
+def touch_admin_thread(channel_id, user_id):
+    if len(_admin_thread) > 500:
+        _admin_thread.clear()
+    _admin_thread[(channel_id, user_id)] = time.time()
+
+
+def in_admin_thread(channel_id, user_id):
+    return time.time() - _admin_thread.get((channel_id, user_id), 0) < ADMIN_THREAD_SECONDS
+
+
+# Câu chat nói như Zun ĐÃ làm xong một việc trên server ("đổi tên thành X r đó") trong khi lượt đó không có việc nào chạy.
+_CLAIM_VERB = (r"đổi tên|đổi|tạo|xoá|xóa|khoá|khóa|mở khoá|mở khóa|mở|kick|mute|ban|thêm|gỡ|chuyển|kéo|đặt|chỉnh|sửa|trang trí"
+               r"|gắn|cấp|ẩn|set|rename|dọn")
+_CLAIM_DONE_RE = re.compile(rf"(?<!\w)(?:{_CLAIM_VERB})(?!\w)[^.!?\n]{{0,50}}?(?<!\w)(?:r|rồi|xong)(?!\w)"
+                            rf"|(?<!\w)đã\s+(?:{_CLAIM_VERB})(?!\w)")
+# Câu cụt không nhắc kênh / role nào ("tạo r đó", "đổi r mà", "xong r"): chỉ tính khi đang trong mạch lệnh.
+_CLAIM_BARE_RE = re.compile(rf"^(?:(?:t|tui|tôi|tao)\s+)?(?:đã\s+)?(?:(?:{_CLAIM_VERB})\s+(?:r|rồi|xong)|(?:xong|làm)\s+(?:r|rồi))(?!\w)")
+_CLAIM_OBJECT_RE = re.compile(r"(?<!\w)(?:kênh|voice|role|tên|biệt danh|nick|phòng|room|mục|danh mục|quyền|tin nhắn|channel|tab)(?!\w)")
+_CLAIM_NOT_RE = re.compile(r"(?<!\w)(?:chưa|không|ko|k|đéo|đâu có|chịu|chẳng|chả)(?!\w)")
+
+
+def claims_server_action(answer, in_thread=False):
+    """Câu trả lời có đang nói là Zun vừa làm xong một việc trên server không (để kiểm lại xem có làm thật không)."""
+    if not answer or "?" in answer or len(answer) > 240:
+        return False
+    text = _nfc_low(answer).strip()
+    if _CLAIM_NOT_RE.search(text):
+        return False
+    if _CLAIM_DONE_RE.search(text) and _CLAIM_OBJECT_RE.search(text):
+        return True
+    return bool(in_thread and _CLAIM_BARE_RE.search(text))
+
+
 # Người được ra lệnh nhờ việc quản trị mà lượt này không trích ra được hành động nào: nói thật, không hứa suông.
 ADMIN_NO_FAKE_NOTE = (
     "\n[Câu này có thể là nhờ Zun làm việc quản trị server (kênh, voice, role, quyền, tin nhắn). Trong lượt chat này Zun "
@@ -11545,6 +11653,7 @@ async def run_owner_admin_actions(message, prompt, actions):
             )
         except Exception as exc:
             results.append(f"❌ '{action.get('type')}' lỗi {type(exc).__name__}")
+    touch_admin_thread(message.channel.id, message.author.id)
     for action, result in zip(actions, results):
         log.info("Admin làm %s -> %s", json.dumps(action, ensure_ascii=False)[:300], result[:300])
     summary = "\n".join(results) or "không làm được gì"
