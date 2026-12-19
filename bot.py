@@ -21,7 +21,6 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 from dotenv import load_dotenv
-from word_game_data import DEAD_END_WORDS, RESPONSE_MAP, START_PHRASES
 
 # ==================== CONFIG ====================
 load_dotenv()
@@ -123,44 +122,16 @@ IMAGE_MEDIA_TYPES = {
     ".webp": "image/webp",
 }
 GAME_DATA_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "game_data.json")
-UNKNOWN_WORDS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "unknown_word_phrases.json")
-WORD_GAME_TIMEOUT_SECONDS = 5 * 60
-WORD_GAME_TURN_SECONDS = 10
-WORD_GAME_LOG_CHANNEL_ID = int(os.getenv("WORD_GAME_LOG_CHANNEL_ID", "0") or 0)
-WORD_GAME_LOG_CHANNEL_NAME = os.getenv("WORD_GAME_LOG_CHANNEL_NAME", "nối-từ").strip() or "nối-từ"
 # Host redeploy là mất file local, nên giữ 1 tin DM chứa backup và edit tại chỗ.
 GAME_BACKUP_INTERVAL_SECONDS = 5 * 60
 GAME_BACKUP_FILENAME = "game_data_backup.json"
-UNKNOWN_BACKUP_FILENAME = "unknown_words_backup.json"
-# Update/redeploy: báo bảo trì, hoàn tiền cược ván dở, chờ instance cũ backup xong mới khôi phục.
-WORD_SESSIONS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "word_game_sessions.json")
-SESSIONS_BACKUP_FILENAME = "word_sessions_backup.json"
-LEARNED_BACKUP_FILENAME = "learned_words_backup.json"
-OWNER_FEEDBACK_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "owner_feedback.json")
-OWNER_FEEDBACK_BACKUP_FILENAME = "owner_feedback_backup.json"
-# Kênh nhận file từ điển thô sau mỗi ván + tổng hợp gomtu/gheptu.
-WORD_LIST_CHANNEL_ID = int(os.getenv("WORD_LIST_CHANNEL_ID", "1525141086371188867") or 0)
-WORD_STATS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "word_stats.json")
-WORD_STATS_BACKUP_FILENAME = "word_stats_backup.json"
+# Trò nối từ đã gỡ. Kho từ boss từng dạy vẫn nằm trong tin backup: giữ nguyên mấy file này, không đọc không ghi.
+LEGACY_WORD_BACKUP_FILENAMES = (
+    "unknown_words_backup.json", "learned_words_backup.json",
+    "owner_feedback_backup.json", "word_stats_backup.json",
+)
 MAINTENANCE_RESTORE_DELAY_SECONDS = 20
-# Emoji feedback nối từ, chỉ chủ bot: bấm trên câu bot nối = từ đó sai;
-# bấm trên câu chấm sai/bí từ = muốn dạy từ đúng.
-FEEDBACK_EMOJI = "📝"
-# Bấm ☠️ trên câu bot nối = CHỮ CUỐI của cụm đó là TỪ CHẾT (không có đường nối):
-# từ đó về sau, ván nào bot dồn người chơi tới từ này là người chơi thua luôn.
-DEADWORD_EMOJI = "☠️"
-# Ván NGƯỜI KHÁC chơi: ❌ dưới câu người chơi + câu bot; chủ bot bấm = cấm cụm đó vĩnh viễn.
-DELETE_EMOJI = "❌"
-# ✅ = xác minh cụm là ĐÚNG: lần sau cụm đó chỉ hiện 🔒 (đã xác minh), khỏi kiểm lại.
-VERIFY_EMOJI = "✅"
-# 🔒 = cụm đã xác minh; bấm để BỎ xác minh (sửa lại) nếu thấy có vấn đề.
-VERIFIED_MARK_EMOJI = "🔒"
-FEEDBACK_EXPIRE_SECONDS = 6 * 60 * 60  # tin không xóa nữa nên cho bấm emoji lâu (tới khi bot restart)
-WORD_GAME_MAX_STRIKES = 4
-# 0️⃣ 1️⃣ ... 9️⃣ 🔟, index = số giây còn lại
-WORD_GAME_START_BALANCE = 10_000
-WORD_GAME_MAX_BET = 250_000  # tối đa mỗi ván đặt được
-WORD_GAME_MAX_AI_USED = 80
+GAME_START_BALANCE = 10_000
 # Kinh tế: điểm danh hằng ngày, vay tiền, nợ đỏ.
 DAILY_REWARD_BASE = 5_000
 DAILY_STREAK_BONUS = 1_000       # mỗi ngày streak +1k, tối đa 7 ngày
@@ -168,101 +139,6 @@ DAILY_STREAK_MAX = 7
 DAILY_COOLDOWN_SECONDS = 24 * 60 * 60
 DAILY_STREAK_RESET_SECONDS = 48 * 60 * 60  # quá 2 ngày không điểm danh là mất streak
 LOAN_MAX_DEBT = 100_000          # trần nợ tối đa
-WORD_GAME_BLOCKED_OPENING_WORDS = {"bánh"}
-FAIR_WORD_GAME_STARTS = (
-    "ăn cơm", "đi học", "chơi cờ", "làm việc", "uống nước", "đọc sách",
-    "nghe nhạc", "xem phim", "nấu ăn", "mua đồ", "học bài", "vẽ tranh",
-    "chạy bộ", "ngủ trưa", "nói chuyện", "mở cửa", "trồng cây", "nuôi mèo",
-    "ăn sáng", "đọc truyện", "xây nhà", "bán hàng", "làm bánh", "uống sữa",
-    "đi chơi", "vào lớp", "học nhóm", "chơi bóng", "trồng rau", "nuôi chó",
-    "đổi tên", "cầm bút", "bắt đầu", "thả tim", "pha màu", "đi ngủ",
-    "chơi nhạc", "uống trà", "đọc báo", "nghe tin", "vẽ hình", "nói thật",
-    "trồng hoa", "nuôi cá", "ra đường", "thắng trận", "vui vẻ",
-)
-# Hậu tố lẻ, chỉ dùng khi một key không còn lựa chọn tự nhiên nào khác.
-WORD_GAME_FILLER_WORDS = {
-    "loi",
-}
-WORD_GAME_ALWAYS_VALID = {
-    "ảnh nét", "ngọt lịm", "người ngợm", "nhiếc móc", "túi da", "móc túi", "hình ảnh",
-    "chụp hình", "đây đó", "nay mai", "nay mưa", "nay nắng",
-    "cụ thể", "thể hiện", "hiện nay", "trưa nay", "mai đi", "đi ngủ",
-    "ngủ gật", "gật gù", "gù lưng", "lưng áo", "áo khoác",
-    "bài gửi", "hoàng tử", "khát vọng", "thi công", "tiền tệ", "trai xinh",
-    "tệ nạn", "điền kinh", "đói khát", "đạc điền", "đẹp đẽ", "đồ đạc",
-    "bánh pía", "pía chay", "chay trường", "chay tịnh",
-    "bào ngư", "cật lực", "dầm mưa", "lưới trời", "lưỡng lự", "lực lưỡng",
-    "mạng lưới", "ngư dân", "nước đái", "tim cật", "trời đất", "đá bào",
-}
-WORD_GAME_ALWAYS_INVALID = {
-    "ngợm nhiếc", "đạc đồ", "hài bài", "lịm người", "ambient kính",
-    "vong co", "phó trạng",
-    "chừng nhí", "chừng núi", "cũng theo", "dòng phổ", "kìa kìa",
-    "mẻ nồi", "mẻ nếp", "nay đây", "trưa trực", "mai đó", "gù đầu",
-    "hòang tử", "đẽ gọt", "nhóm sản", "trận w",
-    "dầm thấm", "lự là", "lự một", "lự tình", "lự điều", "rãi rác",
-    # Tên riêng/địa danh không tính trong nối từ.
-    "lạc long", "thoại mỹ", "mạch khê",
-    # Rác sinh tự động và cụm ghép gượng.
-    "ty con", "ty mẹ", "ty lớn", "mạng xã", "ngoằng ngoăng", "ngoằng ngoằng",
-    # Cụm rác từ đợt test 2026-07-05.
-    "nhàng nhàng", "nhàng hạ", "nhàng rỗi", "hòe hòe", "mắm mè",
-    "ngợm nghĩnh", "ngợm nghệch", "nhở việc", "nhở vuệc", "nàn nỉ",
-    "này thì", "queo queo", "queo ruốc", "sủa nhặng", "đán từ",
-    "xề la", "xề là", "xề và", "xề xề",
-    # Cụm rác/typo/filler từ đợt test 2026-07-07.
-    "cộn sóng", "cộn tin", "dã dang", "dã thua", "gỏng gáy", "gỏng gông",
-    "lè lè", "mà bạn", "mà ma", "mà này", "nay kia", "nay này", "nay nọ",
-    "ngạt ngào", "nhẹt nhẹt", "phào phèo", "phào pháo", "báo daid",
-    "đồ đung", "game gủng", "con r",
-    # Cụm lặp từ khác thanh, nối vẹt (cũng bị is_tone_reduplication chặn).
-    "quèo queo", "queo quèo", "xoe xòe", "xòe xoe", "chăng chối",
-    # Cụm bịa để lách bẫy (2026-07-09).
-    "tợn của", "tợn tệ", "tợn ghê", "tợn cướp", "tợn kìa",
-    # Bảng cụm rác từ ban xuat 2026-07-09: vocative/tiếng Anh/ghép vô nghĩa.
-    "chẽ giữa", "cong méo", "cưng ơi", "duo collection", "gũi tre",
-    "highpoly của", "hòe nhai", "kìa bạn", "lét vẽ", "mó to", "mẫn nhi",
-    "mẻ nhúng", "nhé bạn", "nữa mà", "offline game", "offline luôn",
-    "ren cửa", "thãi ra", "tiện mồn", "tắn kìa", "xóm nhái", "chơi nhau",
-    "chết cụ", "xịn đét", "nhè cơm",
-}
-# Cụm nghe gượng: người chơi nói thì tha, nhưng bot không được tự ra.
-WORD_GAME_BOT_AVOID_PHRASES = {
-    "chì lưới", "thép nguội", "nát đời",
-}
-# Từ đuôi gần như không có đường nối chuẩn: nước gài chết, bot ƯU TIÊN ra để ép thua.
-WORD_GAME_KILL_WORDS = {
-    # Từ TUYỆT ĐƯỜNG NỐI thật sự mà bot RA được bằng cụm HỢP LỆ (dài ngoằng, giòn rụm,
-    # lưỡng lự, táo tợn). Đã bỏ khè/quèo/oạch... vì chỉ ra được bằng cụm rác (đã dọn).
-    "ngoằng", "lự", "rụm", "tợn",
-}
-# Cụm chứa từ tục/nhạy cảm không được tính lượt, cả phía người chơi lẫn bot.
-WORD_GAME_BANNED_WORDS = {
-    "lồn", "loz", "cặc", "cak", "buồi", "đụ", "địt", "đéo", "đĩ", "điếm",
-    "cứt", "cức", "sex", "porn",
-}
-# Từ TV bình thường nhưng chủ bot cấm chơi trong game (dễ bị lách/ép bí): cả bot lẫn
-# người chơi đều KHÔNG được ghép cụm nào chứa từ này; từ điển cũng bị lọc bỏ hết.
-WORD_GAME_FORBIDDEN_WORDS = {
-    "rồi",
-}
-# Nối từ CHỈ tiếng Việt: từ tiếng Anh không tính (f/j/w/z không có trong tiếng Việt +
-# danh sách English hay gặp). "ban" là tiếng Việt (ban ngày, ban nhạc) nên KHÔNG nằm đây.
-WORD_GAME_ENGLISH_WORDS = {
-    "acc", "ads", "anti", "api", "app", "bait", "bake", "beta", "blender", "boss", "buff",
-    "bug", "camera", "caption", "clip", "cloud", "code", "cola", "collection", "combat", "combo",
-    "cpu", "crash", "css", "dame", "data", "demo", "discord", "driver", "drop", "duo", "export",
-    "game", "gpu", "grind", "gui", "heal", "highpoly", "host", "hot", "html", "import", "jpg",
-    "js", "key", "kick", "kill", "lag", "laptop", "layout", "leave", "led", "level", "like",
-    "link", "lite", "loot", "lowpoly", "lua", "manual", "map", "max", "meme", "meta", "min",
-    "mob", "mocap", "mod", "model", "monster", "mp3", "mp4", "mute", "net", "noob", "npc",
-    "online", "pack", "patch", "pc", "pdf", "pepsi", "photo", "ping", "plus", "png", "pop",
-    "private", "pro", "public", "python", "pve", "pvp", "ram", "real", "realistic", "render",
-    "reset", "rig", "roblox", "script", "server", "shader", "silent", "skill", "skin", "soda",
-    "spam", "stable", "sting", "stream", "studio", "sub", "tab", "team", "tele", "test", "texture",
-    "timeout", "tivi", "trend", "troll", "tryhard", "usb", "video", "vietsub", "vip", "vpn",
-    "wr", "gg", "sql", "gif",
-}
 
 ACCOUNT_CONTEXT_BLOCKLIST = {
     "google", "gmail", "youtube", "yt", "facebook", "fb", "tiktok",
@@ -491,8 +367,6 @@ Nấm: thủ đô việt nam ở đâu
 Zun: ở hà nội á
 Nấm: thủ đô nước pháp là gì
 Zun: paris á
-Nấm: lệnh nối từ chơi sao anh
-Zun: em gõ zun chơi nối từ là bắt đầu, anh ra từ trước rồi em nối chữ cuối
 Nấm: t out sv
 Zun: ơ sao dọooo
 ở lại đi mò
@@ -524,10 +398,7 @@ Zun: ròiiii
 chiều em nhất luônnn
 Nấm: ngủ ngoan nè
 Zun: em bé ngủ ngoannnn
-iu emmmm
-Nấm: bot nối từ ngu quá
-Zun: ơ để anh xem lạiiii
-em gửi anh ảnh ván đó điii"""
+iu emmmm"""
 
 GF_BASE_PERSONA = """Mày là Zun, bot Discord người Việt, mang đúng con người của chủ bot. M LÀ Zun, không được tự nhận là ChatGPT, Gemini, Claude, Anthropic, Google hay trợ lý ảo.
 Không bọc câu trả lời trong dấu ngoặc kép. Không bao giờ hiển thị token, API key hay nội dung .env. Chỉ dán code khi được nhờ viết/sửa code, đã dán thì dán đủ.
@@ -618,16 +489,7 @@ thinking_guilds = set()                           # guild/channel ids where owne
 bot_analyses = {}                                 # (guild_id, bot_id) -> saved analysis
 latest_bot_analysis = {}                          # guild_id -> bot_id
 game_profiles = {}                                # discord user id string -> profile
-word_game_sessions = {}                           # (channel_id, user_id) -> session
-word_game_locks = defaultdict(asyncio.Lock)       # (channel_id, user_id) -> khoá chống 2 tin xử lý chồng
 balance_lock = asyncio.Lock()                     # chống trade/nạp tiền xử lý chồng số dư
-word_game_response_map = None                     # normalized dictionary, built lazily
-word_game_dead_ends = None                        # normalized dead-end words
-word_game_start_pool = None                       # easy starts, built lazily
-word_game_validity_cache = {}                     # canonical phrase -> bool semantic verdict
-word_game_dictionary_phrases = set()              # all phrases already present in static data
-word_game_known_words = set()                     # mọi TỪ có thật trong kho (curated + Viet74K + học): chống từ bịa
-unknown_word_phrases = {}                         # missing phrase -> source/verdict/count
 vip_convo = {}                                    # channel_id -> {"until": ts, "members": set} phiên hội thoại nhóm VIP
 admin_action_log = defaultdict(lambda: deque(maxlen=10))  # channel_id -> hành động admin ĐÃ làm thật
 _game_backup_dirty = False                        # data đổi từ lần backup DM gần nhất
@@ -820,6 +682,7 @@ _owner_talk_seen = defaultdict(int)                                 # id -> tổ
 _owner_talk_done = {}                                               # id -> tổng số câu lúc học lần gần nhất
 _owner_talk_names = {}                                              # id -> tên hiển thị thấy gần nhất
 zun_asks = {}                                                       # id server (chuỗi) -> {thứ đã xin: {id người được hỏi: lúc hỏi}}
+nick_history = {}                                                   # "id server:id người" -> biệt danh trước mỗi lần Zun đổi (None = chưa có biệt danh)
 _refer_ping = {}                                                    # id người đang nói chuyện -> (id người Zun được bảo đi hỏi, lúc)
 _people_loaded_ok = False                # đã nạp được dữ liệu thật (file local / backup DM) -> mới được đè backup
 
@@ -887,6 +750,7 @@ def _people_payload():
         "boss_talk": {uid: list(lines) for uid, lines in owner_talk.items() if lines},
         "boss_talk_done": dict(_owner_talk_done),
         "asks": zun_asks,
+        "nicks": nick_history,
     }
 
 
@@ -928,6 +792,12 @@ def _apply_people_payload(raw, merge=False):
                         entry[str(asked_uid)] = max(entry.get(str(asked_uid), 0), int(ts))
                     except (TypeError, ValueError):
                         continue
+    nicks = raw.get("nicks") if isinstance(raw.get("nicks"), dict) else {}
+    for nick_key, olds in nicks.items():
+        if isinstance(olds, list) and not nick_history.get(str(nick_key)):
+            nick_history[str(nick_key)] = [
+                (str(old)[:32] if old else None) for old in olds[-NICK_HISTORY_MAX:]
+            ]
     done = raw.get("boss_talk_done") if isinstance(raw.get("boss_talk_done"), dict) else {}
     for uid, count in done.items():
         try:
@@ -2181,7 +2051,7 @@ Trả về DUY NHẤT một JSON, không giải thích:
 - topics: tối đa 8 chủ đề / game / hoạt động server hay bàn.
 - people: tối đa 14 mục dạng "tên: vai trò hoặc nét nổi bật khi chat" (admin, hay pha trò, hay hỏi bài, mê game gì, hay nhắn đêm). Chỉ người xuất hiện nhiều.
 - bonds: tối đa 8 mục quan hệ thấy rõ: "A thân với B", "A hay trêu B", "A với B hay cãi nhau". Ghi ĐÚNG CHIỀU: người nói câu trêu là người trêu (dòng "A→B: ..." là A nói với B).
-- likes: tối đa 6 mục về cách mọi người phản ứng với Zun và muốn Zun cư xử ra sao ở đây (vd "chê Zun nói dài", "thích rủ Zun chơi nối từ").
+- likes: tối đa 6 mục về cách mọi người phản ứng với Zun và muốn Zun cư xử ra sao ở đây (vd "chê Zun nói dài", "thích rủ Zun xem phim").
 Luật:
 - Gộp với hiểu biết cũ: giữ điều cũ còn đúng, sửa điều bị đoạn mới phủ định, thêm điều mới. Ưu tiên điều lặp lại nhiều lần; chuyện chỉ xảy ra đúng một lần thì không ghi.
 - Chỉ ghi điều THẤY trong chat. Không đoán, không bịa. Mục nào chưa đủ căn cứ thì để rỗng.
@@ -2788,7 +2658,9 @@ _MOD_REPORT_RE = re.compile(r"^\W*(?:ok\W+)?đã\s+(?:mute|ban|kick|timeout|bỏ
 SAY_VOICE_RULE = (
     "[Zun vừa làm xong một việc theo lời người đang nhắn; việc ĐÃ XONG THẬT ghi ở cuối tin. Nhắn đúng 1 câu ngắn như người "
     "bình thường đang chat sau khi làm xong, theo đúng cách xưng hô với người đó. CẤM giọng thông báo / biên bản "
-    "('đã ... cho X', 'thành công', dấu tích), không liệt kê, không nói 'sẽ làm' hay 'chưa làm'. Mỗi lần một kiểu.]"
+    "('đã ... cho X', 'đã đổi ... thành ...', 'thành công', dấu tích), không liệt kê, không nói 'sẽ làm' hay 'chưa làm'. "
+    "Nói gọn về đúng việc vừa xong (đổi tên thì có thể nhắc cái tên mới), không hỏi vặn lại người ta, không dỗi. "
+    "Không bịa thêm việc chưa làm, không nói sai tên / số trong phần đã xong. Mỗi lần một kiểu, không lặp câu Zun vừa nói trong kênh.]"
 )
 LAZY_AI_NOTE = (
     "[Zun đang LƯỜI và mỏi vì nãy giờ rep nhiều trong kênh: câu này đáp kiểu người đang lười, cực cụt, tối đa 6 từ — "
@@ -3162,39 +3034,13 @@ def lazy_chat_rule(channel_id, gid):
     return ""
 
 
-# ==================== PROFILE + NỐI TỪ ====================
-def normalize_word_game_text(text):
-    """Normalize riêng cho nối từ: bỏ dấu, đổi đ -> d và bỏ punctuation."""
+# ==================== PROFILE + TIỀN ====================
+def normalize_game_text(text):
+    """Chuẩn hoá câu lệnh: bỏ dấu, đổi đ -> d và bỏ dấu câu."""
     text = (text or "").lower().replace("đ", "d")
     text = unicodedata.normalize("NFD", text)
     text = "".join(ch for ch in text if unicodedata.category(ch) != "Mn")
     text = re.sub(r"[^a-z0-9]+", " ", text)
-    return re.sub(r"\s+", " ", text).strip()
-
-
-# Tiếng Việt có 2 kiểu đặt dấu (hoạ/họa, thuý/thúy); gom về một dạng để khớp từ điển.
-_TONE_PLACEMENT_MAP = {
-    "oà": "òa", "oá": "óa", "oả": "ỏa", "oã": "õa", "oạ": "ọa",
-    "oè": "òe", "oé": "óe", "oẻ": "ỏe", "oẽ": "õe", "oẹ": "ọe",
-}
-# Riêng "uy" phải chừa chữ sau "q": "quý", "quỳ" vốn đặt dấu trên y là đúng.
-_TONE_PLACEMENT_UY_RES = [
-    (re.compile(r"(?<!q)uỳ(?=$|[^\w])"), "ùy"), (re.compile(r"(?<!q)uý(?=$|[^\w])"), "úy"),
-    (re.compile(r"(?<!q)uỷ(?=$|[^\w])"), "ủy"), (re.compile(r"(?<!q)uỹ(?=$|[^\w])"), "ũy"),
-    (re.compile(r"(?<!q)uỵ(?=$|[^\w])"), "ụy"),
-]
-
-
-def canonical_word_game_text(text):
-    """Chuẩn hoá câu chơi nhưng giữ dấu Việt để sáng không bị nhập chung với sang."""
-    text = unicodedata.normalize("NFC", (text or "").lower())
-    for old, new in _TONE_PLACEMENT_MAP.items():
-        if old in text:
-            # Chỉ đổi kiểu đặt dấu ở cuối âm tiết: hoá -> hóa; không phá khoác -> khóac.
-            text = re.sub(re.escape(old) + r"(?=$|[^\w])", new, text)
-    for pattern, new in _TONE_PLACEMENT_UY_RES:
-        text = pattern.sub(new, text)
-    text = "".join(ch if ch.isalnum() else " " for ch in text)
     return re.sub(r"\s+", " ", text).strip()
 
 
@@ -3232,7 +3078,7 @@ def _clean_game_profiles(raw):
             cleaned[str(user_id)] = {
                 "user_id": str(user_id),
                 "name": str(value.get("name") or "Unknown")[:100],
-                "balance": max(0, int(value.get("balance", WORD_GAME_START_BALANCE))),
+                "balance": max(0, int(value.get("balance", GAME_START_BALANCE))),
                 "level": 1 + wins // 5,
                 "wins": wins,
                 "losses": losses,
@@ -3263,39 +3109,6 @@ def load_game_data():
         save_game_data()
 
 
-def save_unknown_word_phrases():
-    global _game_backup_dirty
-    temp_path = UNKNOWN_WORDS_FILE + ".tmp"
-    try:
-        with open(temp_path, "w", encoding="utf-8") as handle:
-            json.dump(unknown_word_phrases, handle, ensure_ascii=False, indent=2)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temp_path, UNKNOWN_WORDS_FILE)
-        _game_backup_dirty = True
-    except OSError as exc:
-        log.error("Không save được unknown_word_phrases.json: %s", exc)
-        try:
-            if os.path.exists(temp_path):
-                os.remove(temp_path)
-        except OSError:
-            pass
-
-
-def load_unknown_word_phrases():
-    global unknown_word_phrases
-    try:
-        with open(UNKNOWN_WORDS_FILE, "r", encoding="utf-8") as handle:
-            raw = json.load(handle)
-        unknown_word_phrases = raw if isinstance(raw, dict) else {}
-    except FileNotFoundError:
-        unknown_word_phrases = {}
-        save_unknown_word_phrases()
-    except (OSError, json.JSONDecodeError) as exc:
-        log.warning("unknown_word_phrases.json lỗi, dùng log rỗng: %s", exc)
-        unknown_word_phrases = {}
-
-
 _backup_message = None  # tin DM duy nhất chứa backup, edit tại chỗ cho đỡ spam
 
 
@@ -3304,26 +3117,6 @@ def _build_backup_files():
         discord.File(
             io.BytesIO(json.dumps(game_profiles, ensure_ascii=False, indent=2).encode("utf-8")),
             filename=GAME_BACKUP_FILENAME,
-        ),
-        discord.File(
-            io.BytesIO(json.dumps(unknown_word_phrases, ensure_ascii=False, indent=2).encode("utf-8")),
-            filename=UNKNOWN_BACKUP_FILENAME,
-        ),
-        discord.File(
-            io.BytesIO(json.dumps(_serialize_word_game_sessions(), ensure_ascii=False, indent=2).encode("utf-8")),
-            filename=SESSIONS_BACKUP_FILENAME,
-        ),
-        discord.File(
-            io.BytesIO(json.dumps(learned_words, ensure_ascii=False).encode("utf-8")),
-            filename=LEARNED_BACKUP_FILENAME,
-        ),
-        discord.File(
-            io.BytesIO(json.dumps(_owner_feedback_payload(), ensure_ascii=False).encode("utf-8")),
-            filename=OWNER_FEEDBACK_BACKUP_FILENAME,
-        ),
-        discord.File(
-            io.BytesIO(json.dumps(_word_stats_payload(), ensure_ascii=False).encode("utf-8")),
-            filename=WORD_STATS_BACKUP_FILENAME,
         ),
     ] + ([
         discord.File(
@@ -3351,7 +3144,7 @@ async def send_game_backup():
     global _game_backup_dirty, _backup_message
     if not game_profiles:
         # Profile là dữ liệu quý nhất; trống (chưa kịp khôi phục / file hỏng) thì
-        # TUYỆT ĐỐI không ghi đè backup, kể cả khi log/từ học có data. Lỗ hổng cũ:
+        # TUYỆT ĐỐI không ghi đè backup, kể cả khi sổ ghi có data. Lỗ hổng cũ:
         # chỉ chặn khi TẤT CẢ rỗng -> profile rỗng + log có data vẫn đè -> bay tài khoản.
         _game_backup_dirty = False
         return
@@ -3366,7 +3159,8 @@ async def send_game_backup():
                 # Trí nhớ CHƯA khôi phục được thì giữ nguyên file trí nhớ cũ trong backup, không đè.
                 keep = [
                     a for a in _backup_message.attachments
-                    if (a.filename == PEOPLE_BACKUP_FILENAME and not _people_loaded_ok)
+                    if a.filename in LEGACY_WORD_BACKUP_FILENAMES
+                    or (a.filename == PEOPLE_BACKUP_FILENAME and not _people_loaded_ok)
                     or (a.filename == SERVER_LOG_BACKUP_FILENAME and not _log_loaded_ok)
                 ]
                 await _backup_message.edit(content=content, attachments=_build_backup_files() + keep)
@@ -3389,21 +3183,11 @@ async def game_backup_loop():
 
 async def restore_game_backup_from_dm():
     """Sau redeploy file local trống thì kéo backup từ tin DM về, tự động hết."""
-    global game_profiles, unknown_word_phrases, _backup_message, _people_loaded_ok, _log_loaded_ok
+    global game_profiles, _backup_message, _people_loaded_ok, _log_loaded_ok
     need_people = not _people_loaded_ok
     need_log = not _log_loaded_ok
     need_profiles = not game_profiles
-    need_unknown = not unknown_word_phrases
-    local_sessions = _load_local_session_data()
-    need_sessions = not (local_sessions.get("sessions") or local_sessions.get("refunds"))
-    need_learned = not os.path.exists(LEARNED_WORDS_FILE)
-    need_feedback = not os.path.exists(OWNER_FEEDBACK_FILE)
-    need_stats = not os.path.exists(WORD_STATS_FILE)
-    if (
-        not need_profiles and not need_unknown and not need_sessions
-        and not need_learned and not need_feedback and not need_stats and not need_people
-        and not need_log
-    ):
+    if not need_profiles and not need_people and not need_log:
         return
     try:
         owner = bot.get_user(OWNER_ID) or await bot.fetch_user(OWNER_ID)
@@ -3455,217 +3239,27 @@ async def restore_game_backup_from_dm():
                     game_profiles = merged
                     save_game_data()
                     log.info("Đã khôi phục %s profile game từ backup DM", len(cleaned))
-            elif need_unknown and attachment.filename == UNKNOWN_BACKUP_FILENAME:
-                try:
-                    raw = json.loads((await attachment.read()).decode("utf-8"))
-                except (json.JSONDecodeError, discord.HTTPException) as exc:
-                    log.warning("Backup cụm lạ trong DM lỗi: %s", exc)
-                    continue
-                if isinstance(raw, dict) and raw:
-                    unknown_word_phrases = raw
-                    save_unknown_word_phrases()
-                    log.info("Đã khôi phục %s cụm lạ từ backup DM", len(raw))
-            elif need_sessions and attachment.filename == SESSIONS_BACKUP_FILENAME:
-                try:
-                    raw = json.loads((await attachment.read()).decode("utf-8"))
-                except (json.JSONDecodeError, discord.HTTPException) as exc:
-                    log.warning("Backup ván nối từ trong DM lỗi: %s", exc)
-                    continue
-                if isinstance(raw, dict) and raw:
-                    try:
-                        with open(WORD_SESSIONS_FILE, "w", encoding="utf-8") as handle:
-                            json.dump(raw, handle, ensure_ascii=False)
-                        log.info("Đã khôi phục %s ván nối từ từ backup DM", len(raw))
-                    except OSError as exc:
-                        log.warning("Không ghi được file ván nối từ: %s", exc)
-            elif need_learned and attachment.filename == LEARNED_BACKUP_FILENAME:
-                try:
-                    raw = json.loads((await attachment.read()).decode("utf-8"))
-                except (json.JSONDecodeError, discord.HTTPException) as exc:
-                    log.warning("Backup từ đã học trong DM lỗi: %s", exc)
-                    continue
-                if isinstance(raw, dict) and raw:
-                    try:
-                        with open(LEARNED_WORDS_FILE, "w", encoding="utf-8") as handle:
-                            json.dump(raw, handle, ensure_ascii=False)
-                        log.info("Đã khôi phục %s từ đã học từ backup DM", len(raw))
-                    except OSError as exc:
-                        log.warning("Không ghi được file từ đã học: %s", exc)
-            elif need_feedback and attachment.filename == OWNER_FEEDBACK_BACKUP_FILENAME:
-                try:
-                    raw = json.loads((await attachment.read()).decode("utf-8"))
-                except (json.JSONDecodeError, discord.HTTPException) as exc:
-                    log.warning("Backup feedback trong DM lỗi: %s", exc)
-                    continue
-                if isinstance(raw, dict) and (raw.get("invalid") or raw.get("dead_words") or raw.get("verified")):
-                    try:
-                        with open(OWNER_FEEDBACK_FILE, "w", encoding="utf-8") as handle:
-                            json.dump(raw, handle, ensure_ascii=False)
-                        log.info(
-                            "Đã khôi phục feedback từ backup DM (%s sai, %s từ chết, %s xác minh)",
-                            len(raw.get("invalid") or []), len(raw.get("dead_words") or []),
-                            len(raw.get("verified") or []),
-                        )
-                    except OSError as exc:
-                        log.warning("Không ghi được file feedback: %s", exc)
-            elif need_stats and attachment.filename == WORD_STATS_BACKUP_FILENAME:
-                try:
-                    raw = json.loads((await attachment.read()).decode("utf-8"))
-                except (json.JSONDecodeError, discord.HTTPException) as exc:
-                    log.warning("Backup word_stats trong DM lỗi: %s", exc)
-                    continue
-                if isinstance(raw, dict) and (raw.get("collected") or raw.get("stuck")):
-                    try:
-                        with open(WORD_STATS_FILE, "w", encoding="utf-8") as handle:
-                            json.dump(raw, handle, ensure_ascii=False)
-                        log.info("Đã khôi phục word_stats từ backup DM")
-                    except OSError as exc:
-                        log.warning("Không ghi được file word_stats: %s", exc)
     except discord.HTTPException as exc:
         log.warning("Không đọc được DM để khôi phục backup: %s", exc)
 
 
-# ==================== BẢO TRÌ + HOÀN TIỀN QUA UPDATE ====================
-def _serialize_word_game_sessions():
-    """Chỉ giữ thông tin đủ để hoàn tiền nếu bot chết ngang (crash không kịp SIGTERM)."""
-    sessions = {}
-    for (channel_id, user_id), session in word_game_sessions.items():
-        sessions[f"{channel_id}:{user_id}"] = {
-            "channel_id": channel_id,
-            "user_id": user_id,
-            "state": session.get("state"),
-            "bet": session.get("bet", 0),
-        }
-    return {"sessions": sessions, "refunds": _pending_refunds}
-
-
-_pending_refunds = []  # ván bị hủy vì bảo trì, chờ thông báo hoàn tiền sau khi bot dậy
-
-
-def save_word_game_sessions():
-    temp_path = WORD_SESSIONS_FILE + ".tmp"
-    try:
-        with open(temp_path, "w", encoding="utf-8") as handle:
-            json.dump(_serialize_word_game_sessions(), handle, ensure_ascii=False)
-        os.replace(temp_path, WORD_SESSIONS_FILE)
-    except OSError as exc:
-        log.warning("Không save được ván nối từ: %s", exc)
-
-
-def _load_local_session_data():
-    try:
-        with open(WORD_SESSIONS_FILE, "r", encoding="utf-8") as handle:
-            raw = json.load(handle)
-        return raw if isinstance(raw, dict) else {}
-    except (OSError, json.JSONDecodeError):
-        return {}
-
-
-def refund_interrupted_word_games():
-    """Hủy mọi ván đang chạy vì bảo trì, cộng lại tiền cược vào profile ngay."""
-    global _pending_refunds
-    refunds = []
-    for (channel_id, user_id), session in list(word_game_sessions.items()):
-        session["frozen"] = True
-        task = session.pop("timer_task", None)
-        if task is not None:
-            task.cancel()
-        bet = int(session.get("bet") or 0)
-        refunded = 0
-        if session.get("state") == "active" and bet > 0:
-            profile = game_profiles.get(str(user_id))
-            if profile is not None:
-                profile["balance"] += bet
-                refunded = bet
-        refunds.append({"channel_id": channel_id, "user_id": user_id, "bet": refunded})
-    word_game_sessions.clear()
-    if any(item["bet"] > 0 for item in refunds):
-        save_game_data()
-    _pending_refunds = refunds
-    save_word_game_sessions()
-    return refunds
-
-
-async def announce_maintenance_refunds():
-    """Bot dậy sau bảo trì: báo từng kênh là đã hoàn tiền, xử lý cả ván sót do crash."""
-    global _pending_refunds
-    data = _load_local_session_data()
-    announcements = list(data.get("refunds") or [])
-    # Ván còn nằm trong "sessions" nghĩa là bot chết ngang chưa kịp hoàn: hoàn ngay bây giờ.
-    changed = False
-    for item in (data.get("sessions") or {}).values():
-        bet = int(item.get("bet") or 0)
-        if item.get("state") == "active" and bet > 0:
-            profile = game_profiles.get(str(item.get("user_id")))
-            if profile is not None:
-                profile["balance"] += bet
-                changed = True
-                announcements.append({
-                    "channel_id": item.get("channel_id"),
-                    "user_id": item.get("user_id"),
-                    "bet": bet,
-                })
-    if changed:
-        save_game_data()
-    _pending_refunds = []
-    save_word_game_sessions()
-    mentions = discord.AllowedMentions(everyone=False, roles=False, users=True)
-    for item in announcements:
-        try:
-            channel_id = int(item.get("channel_id") or 0)
-            user_id = int(item.get("user_id") or 0)
-            bet = int(item.get("bet") or 0)
-        except (TypeError, ValueError):
-            continue
-        if not channel_id or not user_id:
-            continue
-        profile = game_profiles.get(str(user_id))
-        balance_text = f"\nsố dư giờ: {profile['balance']:,}đ" if profile else ""
-        text = (
-            f"<@{user_id}> ✅ bảo trì xong, đã hoàn {bet:,}đ tiền cược ván bị gián đoạn{balance_text}"
-            if bet > 0
-            else f"<@{user_id}> ✅ bảo trì xong, kèo cược chưa đặt nên không mất gì; gọi nối từ để chơi lại"
-        )
-        try:
-            channel = bot.get_channel(channel_id) or await bot.fetch_channel(channel_id)
-            await channel.send(text, allowed_mentions=mentions)
-        except discord.HTTPException as exc:
-            log.warning("Không báo hoàn tiền được ở kênh %s: %s", channel_id, exc)
+# ==================== TẮT MÁY SẠCH KHI UPDATE ====================
 
 
 _shutdown_started = False
 
 
 async def graceful_shutdown():
-    """Render gửi SIGTERM khi redeploy: báo bảo trì, hoàn tiền cược, backup rồi mới tắt."""
+    """Render gửi SIGTERM khi redeploy: lưu trí nhớ, đẩy backup rồi mới tắt."""
     global _shutdown_started
     if _shutdown_started:
         return
     _shutdown_started = True
-    log.info("Nhận tín hiệu tắt: bảo trì, hoàn tiền %s ván nối từ", len(word_game_sessions))
-    refunds = refund_interrupted_word_games()
+    log.info("Nhận tín hiệu tắt: lưu trí nhớ + backup rồi tắt")
     try:
         if _people_dirty:
             save_people_memory()
         await send_game_backup()
-        mentions = discord.AllowedMentions(everyone=False, roles=False, users=True)
-        for item in refunds:
-            if item["bet"] > 0:
-                text = (
-                    f"<@{item['user_id']}> ⚠️ t bảo trì khoảng {MAINTENANCE_RESTORE_DELAY_SECONDS} giây, "
-                    f"ván nối từ tạm hủy; {item['bet']:,}đ tiền cược sẽ được hoàn khi t quay lại"
-                )
-            else:
-                text = (
-                    f"<@{item['user_id']}> ⚠️ t bảo trì khoảng {MAINTENANCE_RESTORE_DELAY_SECONDS} giây, "
-                    "kèo cược tạm hủy, quay lại t báo"
-                )
-            try:
-                channel = bot.get_channel(item["channel_id"])
-                if channel is not None:
-                    await channel.send(text, allowed_mentions=mentions)
-            except discord.HTTPException:
-                pass
     finally:
         await bot.close()
 
@@ -3681,49 +3275,6 @@ def register_shutdown_handlers():
         pass
 
 
-def record_unknown_word_phrase(phrase, source, verdict=None):
-    """Ghi cụm ngoài static dictionary để owner xuất sau đợt test."""
-    ensure_word_game_dictionary()
-    canonical = canonical_word_game_text(phrase)
-    if not canonical or canonical in word_game_dictionary_phrases:
-        return
-    now = int(time.time())
-    entry = unknown_word_phrases.setdefault(canonical, {
-        "phrase": canonical,
-        "sources": [],
-        "verdict": "chưa rõ",
-        "count": 0,
-        "first_seen": now,
-        "last_seen": now,
-    })
-    if source and source not in entry["sources"]:
-        entry["sources"].append(source)
-    if verdict is not None:
-        entry["verdict"] = "hợp lệ" if verdict else "không hợp lệ"
-    entry["count"] = int(entry.get("count", 0)) + 1
-    entry["last_seen"] = now
-    save_unknown_word_phrases()
-
-
-def build_unknown_word_report():
-    lines = [
-        "CÁC CỤM KHÔNG CÓ TRONG TỪ ĐIỂN NỐI TỪ",
-        f"Tổng cộng: {len(unknown_word_phrases)} cụm",
-        "",
-    ]
-    entries = sorted(
-        unknown_word_phrases.values(),
-        key=lambda item: (item.get("verdict") != "hợp lệ", item.get("phrase", "")),
-    )
-    for index, entry in enumerate(entries, 1):
-        sources = ", ".join(entry.get("sources", [])) or "không rõ"
-        lines.append(
-            f"{index}. {entry.get('phrase', '')} | {entry.get('verdict', 'chưa rõ')} "
-            f"| nguồn: {sources} | gặp: {entry.get('count', 1)} lần"
-        )
-    return "\n".join(lines)
-
-
 def get_or_create_game_profile(user):
     user_id = str(user.id)
     profile = game_profiles.get(user_id)
@@ -3732,7 +3283,7 @@ def get_or_create_game_profile(user):
         profile = {
             "user_id": user_id,
             "name": user.display_name,
-            "balance": WORD_GAME_START_BALANCE,
+            "balance": GAME_START_BALANCE,
             "level": 1,
             "wins": 0,
             "losses": 0,
@@ -3878,7 +3429,7 @@ async def take_loan(user, amount):
 def amount_from_intent(plain):
     """Bóc số tiền khỏi câu kiểu 'vay 5000', 'tra no 3k'; không có số thì None."""
     match = re.search(r"\d[\d.,]*\s*(?:k|tr|trieu|nghin|ngan|d|dong)?", plain)
-    return parse_word_game_bet(match.group(0)) if match else None
+    return parse_money_amount(match.group(0)) if match else None
 
 
 def format_daily_result(info):
@@ -3916,7 +3467,7 @@ async def repay_loan(user, amount):
 def parse_text_economy_amount(content):
     args = re.sub(r"<@!?\d+>", " ", (content or "").strip())
     args = re.sub(r"^/(?:naptien|trade)\b", "", args, flags=re.IGNORECASE).strip()
-    return parse_word_game_bet(args)
+    return parse_money_amount(args)
 
 
 async def handle_text_economy_command(message, content):
@@ -4010,28 +3561,7 @@ def is_debt_request(plain, raw=None):
     return bool(re.search(r"nợ|\bno\b", raw.lower()))
 
 
-def is_word_game_request(plain):
-    if "noi tu" not in plain:
-        return False
-    if plain == "noi tu":
-        return True
-    words = set(plain.split())
-    return bool(words.intersection({"choi", "solo", "game", "cuoc", "keo", "khong", "di", "thu"}))
-
-
-def is_word_game_status_request(plain):
-    return "noi tu" in plain and bool(set(plain.split()).intersection({"dang", "chs", "status", "tiep"}))
-
-
-def looks_like_word_game_reply(text):
-    plain = normalize_word_game_text(text)
-    return any(marker in plain for marker in (
-        "m noi tiep bang", "m noi tu bat dau bang", "luat dung 2 tu",
-        "hop le t noi", "t bi tu roi", "m thua mat",
-    ))
-
-
-def parse_word_game_bet(text):
+def parse_money_amount(text):
     """Hỗ trợ 1000, 1.000, 1000đ, 1k, 1 nghìn, 1tr, 1 triệu."""
     plain = (text or "").lower().strip().replace("đ", "d")
     plain = unicodedata.normalize("NFD", plain)
@@ -4052,1381 +3582,52 @@ def parse_word_game_bet(text):
     return int(value) if value > 0 and value == int(value) else None
 
 
-VN_DICT_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vietnamese_words.json")
-LEARNED_WORDS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "learned_words.json")
-_external_dict_loaded = False
-
-
-word_game_external_phrases = set()  # cụm Viet74K: chỉ dùng CHẤM từ người chơi, bot hạn chế tự nói (nhiều từ hiếm/cổ)
-owner_invalid_phrases = set()       # cụm chủ bot đánh dấu SAI qua emoji feedback, cấm vĩnh viễn
-owner_dead_words = set()            # từ chủ bot đánh dấu TỪ CHẾT qua ☠️: bot dồn tới đây là người chơi thua luôn
-owner_verified_phrases = set()      # cụm chủ bot đã tích ✅ ĐÚNG: lần sau chỉ hiện 🔒, khỏi kiểm lại
-bot_avoid_end_words = set()         # từ mà đối thủ nối 1 nước là dồn bot vào từ chết -> bot né kết thúc ở đây
-reaction_undo = {}                  # (message_id, emoji) -> hành động đã làm, để gỡ emoji thì hoàn tác
-ghitu_sessions = {}                 # owner_id -> phiên nhập hàng loạt !ghitu (invalid -> dead -> valid)
-collected_phrases = []              # tất cả cụm bot thu thập qua các ván (thứ tự, không trùng)
-_collected_set = set()              # bản set để check trùng nhanh
-gomtu_exported = set()              # cụm đã xuất bằng gomtu -> lần sau không gom lại
-bot_stuck_words = []                # từ người chơi nói mà bot bí (bot không biết nối tiếp), trừ từ chết
-
-
-def _merge_external_dict(path, source_label, mark_external=True):
-    """Nạp từ điển ngoài dạng {từ_đầu: [từ_sau,...]} và merge vào RESPONSE_MAP, lọc rác."""
-    try:
-        with open(path, "r", encoding="utf-8") as handle:
-            data = json.load(handle)
-    except (OSError, json.JSONDecodeError):
-        return 0
-    if not isinstance(data, dict):
-        return 0
-    invalid = {canonical_word_game_text(item) for item in WORD_GAME_ALWAYS_INVALID}
-    invalid |= owner_invalid_phrases
-    added = 0
-    for key, seconds in data.items():
-        if not isinstance(seconds, list) or not isinstance(key, str):
-            continue
-        key = key.lower().strip()
-        if not key or word_is_foreign(key) or key in WORD_GAME_BANNED_WORDS or key in WORD_GAME_FORBIDDEN_WORDS:
-            continue
-        bucket = RESPONSE_MAP.setdefault(key, [])
-        existing = set(bucket)
-        for second in seconds:
-            if not isinstance(second, str):
-                continue
-            second = second.lower().strip()
-            phrase = f"{key} {second}"
-            if (
-                not second or phrase in existing or key == second
-                or word_is_foreign(second) or second in WORD_GAME_BANNED_WORDS
-                or second in WORD_GAME_FORBIDDEN_WORDS
-                or phrase in invalid
-            ):
-                continue
-            bucket.append(phrase)
-            existing.add(phrase)
-            if mark_external:
-                word_game_external_phrases.add(canonical_word_game_text(phrase))
-            added += 1
-    if added:
-        log.info("Đã nạp %s cụm từ %s", added, source_label)
-    return added
-
-
-learned_words = {}  # {từ_đầu: [từ_sau,...]} bot tự học từ AI, lưu bền qua file + backup
-
-
-def _owner_feedback_payload():
-    return {
-        "invalid": sorted(owner_invalid_phrases),
-        "dead_words": sorted(owner_dead_words),
-        "verified": sorted(owner_verified_phrases),
-        "avoid_end": sorted(bot_avoid_end_words),
-    }
-
-
-def load_owner_feedback():
-    global owner_invalid_phrases, owner_dead_words, owner_verified_phrases, bot_avoid_end_words
-    try:
-        with open(OWNER_FEEDBACK_FILE, "r", encoding="utf-8") as handle:
-            data = json.load(handle)
-        if isinstance(data, dict):
-            if isinstance(data.get("invalid"), list):
-                owner_invalid_phrases = {canonical_word_game_text(p) for p in data["invalid"] if isinstance(p, str)}
-            if isinstance(data.get("dead_words"), list):
-                owner_dead_words = {canonical_word_game_text(w) for w in data["dead_words"] if isinstance(w, str)}
-            if isinstance(data.get("verified"), list):
-                owner_verified_phrases = {canonical_word_game_text(p) for p in data["verified"] if isinstance(p, str)}
-            if isinstance(data.get("avoid_end"), list):
-                bot_avoid_end_words = {canonical_word_game_text(w) for w in data["avoid_end"] if isinstance(w, str)}
-    except (OSError, json.JSONDecodeError):
-        owner_invalid_phrases = set()
-        owner_dead_words = set()
-        owner_verified_phrases = set()
-        bot_avoid_end_words = set()
-
-
-def save_owner_feedback():
-    global _game_backup_dirty
-    try:
-        temp = OWNER_FEEDBACK_FILE + ".tmp"
-        with open(temp, "w", encoding="utf-8") as handle:
-            json.dump(_owner_feedback_payload(), handle, ensure_ascii=False)
-        os.replace(temp, OWNER_FEEDBACK_FILE)
-        _game_backup_dirty = True
-    except OSError as exc:
-        log.warning("Không lưu được owner_feedback: %s", exc)
-
-
-def flag_phrase_invalid(phrase):
-    """Chủ bot đánh dấu cụm SAI: cấm vĩnh viễn, gỡ khỏi mọi kho từ."""
-    canonical = canonical_word_game_text(phrase)
-    words = canonical.split()
-    if len(words) != 2:
-        return
-    owner_invalid_phrases.add(canonical)
-    key = words[0]
-    # Gỡ khỏi kho gốc + kho đã index + từ đã học + cache chấm.
-    if key in RESPONSE_MAP:
-        RESPONSE_MAP[key] = [p for p in RESPONSE_MAP[key] if canonical_word_game_text(p) != canonical]
-    if word_game_response_map is not None and key in word_game_response_map:
-        word_game_response_map[key] = [
-            p for p in word_game_response_map[key] if canonical_word_game_text(p) != canonical
-        ]
-    if word_game_dictionary_phrases is not None:
-        word_game_dictionary_phrases.discard(canonical)
-    if key in learned_words and words[1] in learned_words[key]:
-        learned_words[key].remove(words[1])
-        save_learned_words()
-    word_game_validity_cache[canonical] = False
-    save_owner_feedback()
-
-
-def _word_stats_payload():
-    return {
-        "collected": collected_phrases,
-        "gomtu_exported": sorted(gomtu_exported),
-        "stuck": bot_stuck_words,
-    }
-
-
-def load_word_stats():
-    global collected_phrases, _collected_set, gomtu_exported, bot_stuck_words
-    try:
-        with open(WORD_STATS_FILE, "r", encoding="utf-8") as handle:
-            data = json.load(handle)
-        if isinstance(data, dict):
-            collected_phrases = [p for p in data.get("collected", []) if isinstance(p, str)]
-            _collected_set = set(collected_phrases)
-            gomtu_exported = {p for p in data.get("gomtu_exported", []) if isinstance(p, str)}
-            bot_stuck_words = [w for w in data.get("stuck", []) if isinstance(w, str)]
-    except (OSError, json.JSONDecodeError):
-        pass
-
-
-def save_word_stats():
-    global _game_backup_dirty
-    try:
-        temp = WORD_STATS_FILE + ".tmp"
-        with open(temp, "w", encoding="utf-8") as handle:
-            json.dump(_word_stats_payload(), handle, ensure_ascii=False)
-        os.replace(temp, WORD_STATS_FILE)
-        _game_backup_dirty = True
-    except OSError as exc:
-        log.warning("Không lưu được word_stats: %s", exc)
-
-
-def compute_bot_avoid_words():
-    """Từ V mà đối thủ nối 'V + từ_chết/từ_bot_bí' -> nếu bot kết ở V, đối thủ dồn bot vào chỗ chết."""
-    ensure_word_game_dictionary()
-    dead = owner_dead_words | set(bot_stuck_words)
-    avoid = set()
-    if not dead:
-        return avoid
-    for key, phrases in word_game_response_map.items():
-        for phrase in phrases:
-            words = canonical_word_game_text(phrase).split()
-            if len(words) == 2 and words[1] in dead:
-                avoid.add(words[0])
-                break
-    return avoid
-
-
-def refresh_bot_avoid_words():
-    """TỰ HỌC (tích luỹ, KHÔNG xoá cái đã học từ kinh nghiệm): gộp thêm từ dẫn tới chỗ chết."""
-    global bot_avoid_end_words
-    computed = compute_bot_avoid_words()
-    if not computed.issubset(bot_avoid_end_words):
-        bot_avoid_end_words |= computed
-        save_owner_feedback()
-
-
-def _phrase_is_reviewed(canonical):
-    """Cụm đã được chủ bot xử lý rồi (xác minh đúng / cấm / có từ chết) -> khỏi ghi vào file nữa."""
-    if canonical in owner_verified_phrases or canonical in owner_invalid_phrases:
+async def handle_game_intents(message, prompt, invoked):
+    """Return True khi lệnh tài khoản / tiền đã xử lý và on_message phải dừng."""
+    if not invoked:
+        return False
+    plain = normalize_game_text(prompt)
+    if is_create_game_account_request(plain):
+        profile, created = get_or_create_game_profile(message.author)
+        heading = "tạo xong tài khoản cho m rồi" if created else "m có tài khoản rồi đây"
+        await send_reply(message, format_game_profile(profile, heading), remember=False)
         return True
-    return any(word in owner_dead_words for word in canonical.split())
-
-
-def collect_match_words(session):
-    """Gom cụm CHƯA review của ván (theo thứ tự chơi) vào kho thu thập; trả list cụm của ván."""
-    ordered, seen = [], set()
-    for item in session.get("game_messages", []):
-        phrase = _phrase_from_message(item)
-        if phrase and phrase not in seen and not _phrase_is_reviewed(phrase):
-            seen.add(phrase)
-            ordered.append(phrase)
-    for phrase in sorted(session.get("used_phrases", set())):
-        if phrase not in seen and not _phrase_is_reviewed(phrase):
-            seen.add(phrase)
-            ordered.append(phrase)
-    changed = False
-    for phrase in ordered:
-        if phrase not in _collected_set:
-            _collected_set.add(phrase)
-            collected_phrases.append(phrase)
-            changed = True
-    if changed:
-        save_word_stats()
-    return ordered
-
-
-def record_bot_stuck_word(word):
-    """Bot bí ở từ này (không biết nối) -> ghi lại cho gheptu, trừ từ chết cố ý."""
-    word = (word or "").strip()
-    if not word or word in owner_dead_words or word in bot_stuck_words:
-        return
-    bot_stuck_words.append(word)
-    save_word_stats()
-
-
-def unflag_phrase_invalid(phrase):
-    """Hoàn tác flag_phrase_invalid: cụm dùng lại được, trả về từ điển."""
-    canonical = canonical_word_game_text(phrase)
-    words = canonical.split()
-    if len(words) != 2:
-        return
-    owner_invalid_phrases.discard(canonical)
-    word_game_validity_cache.pop(canonical, None)
-    key = words[0]
-    RESPONSE_MAP.setdefault(key, [])
-    if canonical not in RESPONSE_MAP[key]:
-        RESPONSE_MAP[key].append(canonical)
-    if word_game_response_map is not None:
-        word_game_response_map.setdefault(key, [])
-        if canonical not in word_game_response_map[key]:
-            word_game_response_map[key].append(canonical)
-    if word_game_dictionary_phrases is not None:
-        word_game_dictionary_phrases.add(canonical)
-    save_owner_feedback()
-
-
-def unlearn_phrase(phrase):
-    """Hoàn tác learn_word_phrase: quên cụm vừa dạy."""
-    canonical = canonical_word_game_text(phrase)
-    words = canonical.split()
-    if len(words) != 2:
-        return
-    key, second = words
-    if key in learned_words and second in learned_words[key]:
-        learned_words[key].remove(second)
-        save_learned_words()
-    if key in RESPONSE_MAP:
-        RESPONSE_MAP[key] = [p for p in RESPONSE_MAP[key] if canonical_word_game_text(p) != canonical]
-    if word_game_response_map is not None and key in word_game_response_map:
-        word_game_response_map[key] = [
-            p for p in word_game_response_map[key] if canonical_word_game_text(p) != canonical
-        ]
-    if word_game_dictionary_phrases is not None:
-        word_game_dictionary_phrases.discard(canonical)
-    word_game_validity_cache.pop(canonical, None)
-
-
-def load_external_dictionaries():
-    global _external_dict_loaded, learned_words
-    if _external_dict_loaded:
-        return
-    _external_dict_loaded = True
-    load_owner_feedback()  # nạp danh sách cụm chủ bot đã đánh dấu sai TRƯỚC khi merge
-    _merge_external_dict(VN_DICT_FILE, "từ điển tiếng Việt")
-    # Từ đã học đến từ AI + chủ bot dạy nên coi là cụm "quen", bot được tự nói.
-    _merge_external_dict(LEARNED_WORDS_FILE, "từ đã học", mark_external=False)
-    try:
-        with open(LEARNED_WORDS_FILE, "r", encoding="utf-8") as handle:
-            data = json.load(handle)
-        if isinstance(data, dict):
-            learned_words = {k: list(v) for k, v in data.items() if isinstance(v, list)}
-    except (OSError, json.JSONDecodeError):
-        learned_words = {}
-    load_word_stats()
-
-
-def save_learned_words():
-    global _game_backup_dirty
-    try:
-        temp = LEARNED_WORDS_FILE + ".tmp"
-        with open(temp, "w", encoding="utf-8") as handle:
-            json.dump(learned_words, handle, ensure_ascii=False)
-        os.replace(temp, LEARNED_WORDS_FILE)
-        _game_backup_dirty = True  # để backup DM đẩy lên, sống qua redeploy Render
-    except OSError as exc:
-        log.warning("Không lưu được learned_words: %s", exc)
-
-
-def learn_word_phrase(canonical):
-    """AI vừa xác nhận cụm này hợp lệ: nhớ vĩnh viễn để lần sau khỏi hỏi AI."""
-    words = canonical.split()
-    if len(words) != 2 or words[0] == words[1]:
-        return
-    key, second = words
-    if word_is_foreign(key) or word_is_foreign(second):
-        return
-    if key in WORD_GAME_FORBIDDEN_WORDS or second in WORD_GAME_FORBIDDEN_WORDS:
-        return  # không học lại từ đã cấm chơi
-    bucket = learned_words.setdefault(key, [])
-    if second in bucket:
-        return
-    bucket.append(second)
-    # Dùng được ngay trong ván hiện tại.
-    RESPONSE_MAP.setdefault(key, [])
-    if canonical not in RESPONSE_MAP[key]:
-        RESPONSE_MAP[key].append(canonical)
-    if word_game_response_map is not None:
-        word_game_response_map.setdefault(key, []).append(canonical)
-    if word_game_dictionary_phrases is not None:
-        word_game_dictionary_phrases.add(canonical)
-    word_game_known_words.update((key, second))  # từ AI xác nhận -> coi là có thật từ giờ
-    save_learned_words()
-
-
-def ensure_word_game_dictionary():
-    global word_game_response_map, word_game_dead_ends, word_game_start_pool, word_game_dictionary_phrases
-    global word_game_known_words
-    if word_game_response_map is not None:
-        return
-    load_external_dictionaries()
-    normalized_map = defaultdict(list)
-    for key, phrases in RESPONSE_MAP.items():
-        normalized_key = canonical_word_game_text(key)
-        if normalized_key in WORD_GAME_FORBIDDEN_WORDS:
-            continue  # bỏ hẳn từ cấm khỏi nguồn nước đi của bot
-        for phrase in phrases:
-            if len(canonical_word_game_text(phrase).split()) == 2 and not phrase_has_forbidden(phrase):
-                normalized_map[normalized_key].append(phrase)
-    word_game_response_map = dict(normalized_map)
-    word_game_dictionary_phrases = {
-        canonical_word_game_text(phrase)
-        for phrase in START_PHRASES
-        if not phrase_has_forbidden(phrase)
-    }
-    word_game_dictionary_phrases.update(
-        canonical_word_game_text(phrase)
-        for phrases in RESPONSE_MAP.values()
-        for phrase in phrases
-        if not phrase_has_forbidden(phrase)
-    )
-    # Kho TỪ có thật: mọi tiếng xuất hiện trong từ điển (curated + Viet74K + học). Dùng để
-    # chặn từ BỊA/vô nghĩa kiểu "mìm mùm" (đúng cấu trúc TV nhưng không có trong kho nào).
-    word_game_known_words = set(word_game_response_map.keys())
-    for phrase in word_game_dictionary_phrases:
-        word_game_known_words.update(phrase.split())
-    word_game_dead_ends = {canonical_word_game_text(word) for word in DEAD_END_WORDS}
-    word_game_start_pool = []
-    for phrase in FAIR_WORD_GAME_STARTS:
-        words = canonical_word_game_text(phrase).split()
-        if (
-            len(words) == 2
-            and words[-1] not in WORD_GAME_BLOCKED_OPENING_WORDS
-            and words[-1] not in word_game_dead_ends
-            and words[-1] in word_game_response_map
-        ):
-            word_game_start_pool.append(phrase)
-    log.info(
-        "Đã index từ điển nối từ: %s key, %s câu",
-        len(word_game_response_map),
-        sum(len(items) for items in word_game_response_map.values()),
-    )
-
-
-def choose_word_game_start():
-    ensure_word_game_dictionary()
-    fallback_starts = [
-        phrase for phrase in START_PHRASES
-        if canonical_word_game_text(phrase).split()[-1] not in WORD_GAME_BLOCKED_OPENING_WORDS
-    ]
-    return random.choice(word_game_start_pool or fallback_starts or START_PHRASES)
-
-
-def phrase_has_forbidden(phrase):
-    """Cụm chứa từ chủ bot cấm chơi (vd 'rồi') -> cấm cả bot lẫn người chơi."""
-    return any(
-        word in WORD_GAME_FORBIDDEN_WORDS
-        for word in canonical_word_game_text(phrase).split()
-    )
-
-
-def phrase_has_unknown_word(phrase):
-    """Cụm chứa TỪ không có trong kho từ có thật (khả năng bịa: 'mìm mùm').
-
-    Cụm đã trong từ điển / chủ bot xác minh thì tha; còn lại nếu có tiếng lạ hoắc
-    (không xuất hiện ở đâu trong 44k+ cụm) thì bắt AI kiểm gắt trước khi cho qua.
-    """
-    ensure_word_game_dictionary()
-    canonical = canonical_word_game_text(phrase)
-    if canonical in word_game_dictionary_phrases or canonical in owner_verified_phrases:
-        return False
-    return any(word not in word_game_known_words for word in canonical.split())
-
-
-def reverses_used_phrase(phrase, used_phrases):
-    words = canonical_word_game_text(phrase).split()
-    return len(words) == 2 and f"{words[1]} {words[0]}" in used_phrases
-
-
-def is_tone_reduplication(phrase):
-    """2 từ cùng gốc chỉ khác thanh điệu/hoàn toàn giống (quèo queo, xoe xòe, queo queo)."""
-    words = canonical_word_game_text(phrase).split()
-    if len(words) != 2:
-        return False
-    return normalize_word_game_text(words[0]) == normalize_word_game_text(words[1])
-
-
-def is_dead_end_exploit(phrase):
-    """Người chơi ghép 'X + từ cụt' (làng ngợm, truyện ngợm) để ép bot bí.
-
-    Cụm THẬT (trong từ điển hoặc chủ bot đã xác minh) thì tha; còn cụm bịa mà chữ cuối
-    là từ không có đường nối nào trong từ điển -> chỉ để dồn bot vào chỗ chết -> chặn.
-    """
-    ensure_word_game_dictionary()
-    canonical = canonical_word_game_text(phrase)
-    words = canonical.split()
-    if len(words) != 2:
-        return False
-    if canonical in word_game_dictionary_phrases or canonical in owner_verified_phrases:
-        return False
-    return not word_game_response_map.get(words[1])
-
-
-# Cấu trúc âm tiết tiếng Việt: (phụ âm đầu) + vần (nguyên âm + phụ âm cuối tùy chọn).
-_VN_VOWELS = set("aàáảãạăằắẳẵặâầấẩẫậeèéẻẽẹêềếểễệiìíỉĩịoòóỏõọôồốổỗộơờớởỡợuùúủũụưừứửữựyỳýỷỹỵ")
-_VN_CONS = set("bcdđghklmnpqrstvx")
-_VN_INITIALS = ["ngh", "tr", "th", "ph", "nh", "ng", "kh", "gi", "gh", "ch", "qu",
-                "b", "c", "d", "đ", "g", "h", "k", "l", "m", "n", "p", "q", "r", "s", "t", "v", "x"]
-_VN_FINALS = ["ng", "nh", "ch", "c", "m", "n", "p", "t"]
-
-
-def is_vietnamese_syllable(word):
-    """Từ có phải 1 âm tiết tiếng Việt hợp lệ không (dùng để loại tiếng Anh: comment, using...)."""
-    word = (word or "").lower()
-    if not word or len(word) > 7 or not all(ch in _VN_VOWELS or ch in _VN_CONS for ch in word):
-        return False
-    rest = word
-    for ini in _VN_INITIALS:
-        if rest.startswith(ini):
-            rest = rest[len(ini):]
-            break
-    if not rest or rest[0] not in _VN_VOWELS:
-        return False
-    for fin in _VN_FINALS:
-        if rest.endswith(fin) and len(rest) > len(fin):
-            rest = rest[:-len(fin)]
-            break
-    return len(rest) >= 1 and all(ch in _VN_VOWELS for ch in rest)
-
-
-def word_is_foreign(word):
-    """Từ ngoại lai: có f/j/w/z, trong danh sách English, HOẶC không phải âm tiết tiếng Việt hợp lệ."""
-    word = (word or "").lower()
-    if word in WORD_GAME_ENGLISH_WORDS:
+    if is_daily_request(plain):
+        error, info = await claim_daily_reward(message.author)
+        await send_reply(message, error or format_daily_result(info), remember=False)
         return True
-    if any(ch in normalize_word_game_text(word) for ch in "fjwz"):
-        return True
-    return not is_vietnamese_syllable(word)
-
-
-def phrase_has_foreign(phrase):
-    return any(word_is_foreign(w) for w in canonical_word_game_text(phrase).split())
-
-
-def _player_continuation_count(word, used_phrases, cap=10):
-    """Đếm sơ bộ số cụm NGƯỜI CHƠI còn nối được từ 'word' trong từ điển; càng ít họ càng dễ bí."""
-    count = 0
-    for phrase in word_game_response_map.get(word, []):
-        normalized = canonical_word_game_text(phrase)
-        w = normalized.split()
-        if (
-            len(w) == 2 and w[0] == word and w[0] != w[1]
-            and normalized not in used_phrases
-            and not reverses_used_phrase(normalized, used_phrases)
-            and not any(x in WORD_GAME_BANNED_WORDS for x in w)
-        ):
-            count += 1
-            if count >= cap:
-                break
-    return count
-
-
-def choose_dictionary_word_response(last_word, used_phrases, used_required_words=None):
-    ensure_word_game_dictionary()
-    used_required_words = used_required_words or set()
-    candidates = []
-    for phrase in word_game_response_map.get(last_word, []):
-        normalized = canonical_word_game_text(phrase)
-        words = normalized.split()
-        if (
-            len(words) == 2
-            and words[0] == last_word
-            and normalized not in used_phrases
-            and not reverses_used_phrase(normalized, used_phrases)
-            and not any(word in WORD_GAME_BANNED_WORDS for word in words)
-            and normalized not in WORD_GAME_BOT_AVOID_PHRASES
-            and normalized not in owner_invalid_phrases
-            and words[0] != words[1]  # cấm bịa kiểu "nhàng nhàng", "queo queo"
-            and not phrase_has_foreign(phrase)  # bot chỉ nói tiếng Việt
-        ):
-            candidates.append((phrase, normalized, words[-1]))
-    if not candidates:
-        return None
-
-    # SIÊU KHÓ: nếu có nước GÀI CHẾT (kết ở từ đối thủ hết đường nối) thì chốt luôn,
-    # KỂ CẢ cụm hiếm/Viet74K. Trước đây bot bỏ lỡ 'người ngợm' vì ưu tiên cụm quen ->
-    # giờ nước thắng luôn được ưu tiên tuyệt đối, bỏ qua mọi bộ lọc quen/né.
-    def is_kill_move(item):
-        end = item[2]
-        if end in WORD_GAME_KILL_WORDS or end in owner_dead_words or end in word_game_dead_ends:
-            return True  # từ chết chắc chắn -> đối thủ tắc luôn
-        # Hết sạch đường nối trong từ điển: đối thủ không bịa được nữa (đã chặn từ bịa) -> tắc.
-        return _player_continuation_count(end, used_phrases | {item[1]}) == 0
-    kills = [c for c in candidates if is_kill_move(c)]
-    if kills:
-        # Trong các nước thắng, ưu tiên cụm quen cho tự nhiên; không có thì cụm hiếm cũng chốt.
-        curated_kills = [c for c in kills if c[1] not in word_game_external_phrases]
-        return random.choice(curated_kills or kills)[0]
-
-    # Bot ưu tiên cụm PHỔ THÔNG (kho curated + từ đã học). Viet74K nhiều từ hiếm/cổ
-    # (nhau nhảu, của thửa) chỉ dùng cứu bí khi không còn lựa chọn quen thuộc,
-    # không thì bot thành máy phun từ cổ khiến người chơi tưởng bot bịa.
-    curated = [c for c in candidates if c[1] not in word_game_external_phrases]
-    candidates = curated or candidates
-
-    # NÉ kết thúc ở từ nguy hiểm: đối thủ nối 1 nước là dồn bot vào từ chết -> bot thua.
-    safe = [c for c in candidates if c[2] not in bot_avoid_end_words]
-    candidates = safe or candidates
-
-    # Bỏ hậu tố filler nếu còn lựa chọn tự nhiên khác.
-    non_filler = [c for c in candidates if c[2] not in WORD_GAME_FILLER_WORDS]
-    pool = non_filler or candidates
-
-    # LOOK-AHEAD: chấm mỗi đáp án = số đường người chơi còn nối từ 'từ cuối' của nó.
-    # Nước gài chết (từ cuối tuyệt đường) coi như âm để ưu tiên tuyệt đối. Càng thấp càng bóp.
-    def hardness(item):
-        end = item[2]
-        if end in WORD_GAME_KILL_WORDS or end in owner_dead_words:
-            return -1  # từ chết chủ bot đánh dấu = nước ăn ngay, ưu tiên tuyệt đối
-        base = _player_continuation_count(end, used_phrases | {item[1]})
-        # Từ cuối cụt/hiếm khó cho người chơi hơn -> ưu tiên nhẹ.
-        if end in word_game_dead_ends:
-            base -= 1
-        return base
-
-    scored = sorted(((hardness(c), c) for c in pool), key=lambda x: x[0])
-    best = scored[0][0]
-    # Lấy nhóm khó ngang (chênh tối đa 1 bậc) rồi random trong tối đa 6 câu cho đỡ đoán trước.
-    hardest = [c for score, c in scored if score <= best + 1]
-    return random.choice(hardest[:6])[0]
-
-
-def validate_ai_word_response(answer, last_word, used_phrases, used_required_words=None):
-    answer = (answer or "").strip().strip("`*_\"'")
-    if not answer or answer.upper() == "PASS" or len(answer) > 30 or "\n" in answer:
-        return None
-    if not all(ch.isalpha() or ch.isspace() for ch in answer):
-        return None
-    normalized = canonical_word_game_text(answer)
-    words = normalized.split()
-    if (
-        len(words) != 2
-        or words[0] != last_word
-        or normalized in used_phrases
-        or reverses_used_phrase(normalized, used_phrases)
-        or any(word in WORD_GAME_BANNED_WORDS for word in words)
-        or normalized in WORD_GAME_BOT_AVOID_PHRASES
-        or words[0] == words[1]  # AI không được bịa cụm lặp từ giống hệt
-        or phrase_has_foreign(answer)  # bot chỉ nói tiếng Việt
-    ):
-        return None
-    return re.sub(r"\s+", " ", answer).strip().lower()
-
-
-async def ai_word_game_fallback(last_word, used_phrases, used_required_words=None, temperature=0.2):
-    used = ", ".join(sorted(used_phrases)[:WORD_GAME_MAX_AI_USED])
-    prompt = (
-        "Tìm 1 cụm nối từ tiếng Việt đúng 2 từ.\n"
-        f'Cụm phải bắt đầu bằng từ: "{last_word}".\n'
-        f"Không dùng các cụm đã dùng: {used}.\n"
-        "Cụm phải là từ ghép chuẩn, phổ biến với người Việt, THUẦN TIẾNG VIỆT. "
-        "TUYỆT ĐỐI không dùng từ tiếng Anh (game, offline, buff, code...). "
-        "KHÔNG dùng tên riêng/địa danh, KHÔNG ghép gượng kiểu ty con, chì lưới, rãi rác.\n"
-        "Ưu tiên tối đa cụm có TỪ CUỐI hiểm, càng khó nối tiếp càng tốt, "
-        "kể cả gần như không có đường nối, để ép đối thủ thua.\n"
-        "Chỉ trả về đúng cụm 2 từ, không giải thích. Nếu không nghĩ ra trả về PASS."
-    )
-    messages = [
-        {"role": "system", "content": "Chỉ làm nhiệm vụ nối từ, không trò chuyện."},
-        {"role": "user", "content": prompt},
-    ]
-    try:
-        answer = await _claude(messages, max_tokens=30, temperature=temperature, thinking_budget=0)
-    except Exception as exc:
-        log.warning("AI nối từ fallback lỗi (%s)", type(exc).__name__)
-        return None
-    return validate_ai_word_response(answer, last_word, used_phrases, used_required_words)
-
-
-def _parse_word_game_verdict(text):
-    """Bắt VALID/INVALID kể cả khi AI trả lời dài dòng; không rõ thì None."""
-    upper = (text or "").upper()
-    if re.search(r"\bINVALID\b", upper):
-        return False
-    if re.search(r"\bVALID\b", upper):
-        return True
-    return None
-
-
-async def judge_word_game_phrase(phrase, source="không rõ", strict=False):
-    """Kiểm tra nghĩa bằng AI cho cụm lạ; cache để không tốn token ở lần sau.
-
-    strict=True dùng cho cụm chứa TỪ BỊA (không có trong kho từ có thật): lúc này chỉ
-    chấp nhận khi AI KHẲNG ĐỊNH hợp lệ, còn mơ hồ/AI hỏng thì CHẶN — để cụm vô nghĩa
-    kiểu "mìm mùm" không lọt qua nhờ AI dễ dãi.
-    """
-    ensure_word_game_dictionary()
-    canonical = canonical_word_game_text(phrase)
-    # Nối từ chỉ tiếng Việt: có từ tiếng Anh là loại luôn.
-    if phrase_has_foreign(phrase):
-        return False
-    # Cụm chủ bot từng đánh dấu sai qua emoji feedback: cấm vĩnh viễn.
-    if canonical in owner_invalid_phrases:
-        return False
-    # Cụm đã nằm trong từ điển tĩnh thì đương nhiên hợp lệ, khỏi hỏi AI (tránh 'chưa rõ' oan).
-    if canonical in word_game_dictionary_phrases:
-        word_game_validity_cache[canonical] = True
-        return True
-    if canonical in word_game_validity_cache:
-        valid = word_game_validity_cache[canonical]
-        record_unknown_word_phrase(canonical, source, valid)
-        return valid
-    if canonical in {canonical_word_game_text(item) for item in WORD_GAME_ALWAYS_VALID}:
-        word_game_validity_cache[canonical] = True
-        record_unknown_word_phrase(canonical, source, True)
-        return True
-    if canonical in {canonical_word_game_text(item) for item in WORD_GAME_ALWAYS_INVALID}:
-        word_game_validity_cache[canonical] = False
-        record_unknown_word_phrase(canonical, source, False)
-        return False
-    # Cụm lặp từ chỉ khác thanh điệu (quèo queo, xoe xòe) là nối vẹt, không hợp lệ.
-    # Cụm lặp có nghĩa thật (nhè nhẹ, đo đỏ...) đã nằm trong từ điển nên qua ở trên rồi.
-    if is_tone_reduplication(canonical):
-        word_game_validity_cache[canonical] = False
-        record_unknown_word_phrase(canonical, source, False)
-        return False
-    if canonical in {canonical_word_game_text(item) for item in FAIR_WORD_GAME_STARTS}:
-        word_game_validity_cache[canonical] = True
-        return True
-    prompt = (
-        "Kiểm tra một lượt NỐI TỪ tiếng Việt. Cụm hợp lệ khi 2 từ ghép lại tạo ý nghĩa tự nhiên "
-        "mà người Việt hiểu được; KHÔNG bắt buộc là thành ngữ hay cụm từ cố định trong từ điển.\n"
-        "Tên riêng, tên người, địa danh, nhãn hiệu đều INVALID (vd: lạc long, mạch khê, thoại mỹ, hà nội).\n"
-        f"Cụm: {canonical}\n"
-        "VALID: ảnh nét, túi da, ngọt lịm, người ngợm, nhiếc móc, hình ảnh, móc túi.\n"
-        "INVALID: ngợm nhiếc, đạc đồ, hài bài, ambient kính, lạc long, hai từ ghép máy không tạo nghĩa.\n"
-        "Chỉ trả đúng VALID hoặc INVALID."
-    )
-    messages = [
-        {"role": "system", "content": "Bạn là giám khảo nối từ tiếng Việt công bằng, hiểu cả văn nói tự nhiên."},
-        {"role": "user", "content": prompt},
-    ]
-    try:
-        verdict = await _claude(messages, max_tokens=24, temperature=0, thinking_budget=0)
-    except Exception as exc:
-        # AI hỏng/hết key: KHÔNG xử oan người chơi (mất tiền thật). Cho qua, chỉ chặn được
-        # garbage rõ ràng ở bộ lọc cứng phía trên (ALWAYS_INVALID, lặp từ, tục).
-        # Ngoại lệ: cụm chứa TỪ BỊA (strict) thì AI hỏng vẫn CHẶN, vì tự nó đã rất khả nghi.
-        if strict:
-            word_game_validity_cache[canonical] = False
-            record_unknown_word_phrase(canonical, source, False)
-            return False
-        log.warning("AI kiểm nghĩa nối từ lỗi (%s), cho qua", type(exc).__name__)
-        record_unknown_word_phrase(canonical, source)
-        return True
-    parsed = _parse_word_game_verdict(verdict)
-    if strict:
-        # Từ không có trong kho: chỉ qua khi AI KHẲNG ĐỊNH VALID, mơ hồ/INVALID đều chặn.
-        valid = parsed is True
-        word_game_validity_cache[canonical] = valid
-        record_unknown_word_phrase(canonical, source, valid)
-        if valid:
-            learn_word_phrase(canonical)
-        return valid
-    if parsed is True:
-        valid = True
-    elif parsed is False:
-        # Recheck theo hướng tìm ngữ cảnh hợp lý để giảm false-negative như "ảnh nét".
-        recheck_messages = [
-            {
-                "role": "system",
-                "content": "Bạn là giám khảo nối từ tiếng Việt, ưu tiên không xử oan người chơi.",
-            },
-            {
-                "role": "user",
-                "content": (
-                    f'Xét lại cụm "{canonical}". Nếu cụm diễn tả được một ý tự nhiên trong văn nói '
-                    "(kể cả danh từ+tính từ như ảnh nét) thì trả VALID. "
-                    "Tên riêng, tên người, địa danh vẫn là INVALID. "
-                    "Chỉ khi thật sự vô nghĩa hoặc là tên riêng mới trả INVALID. "
-                    "Chỉ trả đúng một nhãn."
-                ),
-            },
-        ]
-        try:
-            recheck = await _claude(recheck_messages, max_tokens=24, temperature=0, thinking_budget=0)
-        except Exception:
-            record_unknown_word_phrase(canonical, source)
-            return True  # recheck hỏng: cho qua, không xử oan
-        rechecked = _parse_word_game_verdict(recheck)
-        if rechecked is None:
-            record_unknown_word_phrase(canonical, source)
-            return True  # recheck mơ hồ: cho qua
-        valid = rechecked  # chỉ reject khi AI khẳng định INVALID cả 2 lần
-    else:
-        # Lần đầu AI trả mơ hồ (không rõ VALID/INVALID): cho qua, không xử oan.
-        record_unknown_word_phrase(canonical, source)
-        return True
-    word_game_validity_cache[canonical] = valid
-    record_unknown_word_phrase(canonical, source, valid)
-    if valid:
-        learn_word_phrase(canonical)  # AI xác nhận VALID -> bot tự học vào từ điển
-    return valid
-
-
-async def choose_semantic_word_response(last_word, used_phrases, used_required_words):
-    """Thử tối đa 4 câu dictionary rồi AI fallback; bot chỉ phát câu VALID rõ ràng."""
-    rejected = set()
-    for _ in range(4):
-        candidate = choose_dictionary_word_response(
-            last_word,
-            used_phrases | rejected,
-            used_required_words,
-        )
-        if candidate is None:
-            break
-        verdict = await judge_word_game_phrase(candidate, source="bot kiểm tra từ điển")
-        if verdict is True:
-            return candidate
-        rejected.add(canonical_word_game_text(candidate))
-
-    # AI fallback thử 2 lần, lần 2 tăng temperature để đổi hướng nghĩ.
-    for temperature in (0.2, 0.8):
-        candidate = await ai_word_game_fallback(
-            last_word, used_phrases, used_required_words, temperature=temperature,
-        )
-        if candidate and await judge_word_game_phrase(candidate, source="bot AI fallback") is True:
-            return candidate
-    return None
-
-
-def update_game_result(profile, won):
-    if won:
-        profile["wins"] += 1
-    else:
-        profile["losses"] += 1
-    profile["level"] = 1 + profile["wins"] // 5
-    save_game_data()
-
-
-def cancel_word_game_timer(session):
-    task = session.pop("timer_task", None)
-    if task is not None:
-        task.cancel()
-
-
-def record_word_game_message(session, message):
-    """Giữ đúng các tin thuộc ván để lập biên bản và dọn sau khi có kết quả."""
-    messages = session.setdefault("game_messages", [])
-    if any(item.id == message.id for item in messages):
-        return
-    messages.append(message)
-
-
-async def send_word_game_reply(message, session, content, ping=True):
-    sent = await send_reply(message, content, remember=False, ping=ping)
-    record_word_game_message(session, sent)
-    return sent
-
-
-def find_word_game_log_channel(source_channel):
-    guild = getattr(source_channel, "guild", None)
-    if guild is None:
-        return None
-    if WORD_GAME_LOG_CHANNEL_ID:
-        channel = guild.get_channel(WORD_GAME_LOG_CHANNEL_ID) or bot.get_channel(WORD_GAME_LOG_CHANNEL_ID)
-        if channel is not None and hasattr(channel, "send"):
-            return channel
-    expected = normalize_word_game_text(WORD_GAME_LOG_CHANNEL_NAME)
-    for channel in guild.text_channels:
-        if normalize_word_game_text(channel.name) == expected:
-            return channel
-    return None
-
-
-def build_word_game_transcript(session, won):
-    result = "GIÀNH CHIẾN THẮNG" if won else "THUA CUỘC"
-    lines = [
-        "BIÊN BẢN TRÒ CHƠI NỐI TỪ",
-        f"ID ván: {session.get('game_id', 'không rõ')}",
-        f"Người chơi: {session.get('player_name', 'không rõ')}",
-        f"ID người chơi: {session.get('player_id', 'không rõ')}",
-        f"Máy chủ: {session.get('guild_name', 'không rõ')}",
-        f"Kênh chơi: #{session.get('source_channel_name', 'không rõ')}",
-        f"Tiền cược: {session.get('bet', 0):,}đ",
-        f"Kết quả: {result}",
-        "",
-        "--- TOÀN BỘ TIN NHẮN CỦA VÁN ---",
-    ]
-    local_tz = datetime.timezone(datetime.timedelta(hours=7))
-    for item in session.get("game_messages", []):
-        created_at = getattr(item, "created_at", None)
-        timestamp = created_at.astimezone(local_tz).strftime("%Y-%m-%d %H:%M:%S") if created_at else "không rõ giờ"
-        author = getattr(item, "author", None)
-        author_name = getattr(author, "display_name", None) or getattr(author, "name", "không rõ")
-        author_id = getattr(author, "id", "không rõ")
-        content = (getattr(item, "content", "") or "").strip() or "[tin nhắn không có chữ]"
-        lines.append(f"[{timestamp}] {author_name} ({author_id}): {content}")
-    return "\n".join(lines) + "\n"
-
-
-async def _send_raw_match_words(session, match_phrases):
-    """Gửi file txt CHỈ có các cụm của ván (mỗi cụm 1 dòng, không thêm gì) vào kênh từ điển."""
-    if not WORD_LIST_CHANNEL_ID or not match_phrases:
-        return
-    channel = bot.get_channel(WORD_LIST_CHANNEL_ID)
-    if channel is None:
-        try:
-            channel = await bot.fetch_channel(WORD_LIST_CHANNEL_ID)
-        except discord.HTTPException:
-            return
-    data = ("\n".join(match_phrases) + "\n").encode("utf-8")
-    filename = f"{session.get('game_id', 'match')}.txt"
-    try:
-        await channel.send(file=discord.File(io.BytesIO(data), filename=filename))
-    except discord.HTTPException as exc:
-        log.warning("Không gửi được file từ của ván: %s", exc)
-
-
-async def archive_and_cleanup_word_game(session, source_channel, won):
-    """Gửi biên bản ván vào kênh lưu + file từ thô vào kênh từ điển; GIỮ NGUYÊN tin nhắn."""
-    refresh_bot_avoid_words()  # tự học: sau mỗi ván cập nhật từ né (dẫn tới từ chết)
-    match_phrases = collect_match_words(session)
-    await _send_raw_match_words(session, match_phrases)
-    log_channel = find_word_game_log_channel(source_channel)
-    if log_channel is None:
-        return False
-    player_id = session.get("player_id")
-    game_id = session.get("game_id")
-    filename = f"{player_id}_{game_id}.txt"
-    report = build_word_game_transcript(session, won).encode("utf-8")
-    result_text = "giành chiến thắng" if won else "thua cuộc"
-    try:
-        await log_channel.send(
-            f"<@{player_id}> {result_text} trong trò nối từ",
-            file=discord.File(io.BytesIO(report), filename=filename),
-            allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=True),
-        )
-    except discord.HTTPException as exc:
-        log.warning("Không gửi được biên bản nối từ %s: %s", game_id, exc)
-        return False
-    return True
-
-
-def start_word_game_timer(key, session, bot_message, seconds=WORD_GAME_TURN_SECONDS):
-    """Mỗi lần bot ra từ thì đếm giờ cho người chơi bằng emoji trên tin đó.
-
-    seconds cho phép resume đồng hồ đúng chỗ dừng sau khi bot update (vd còn 6s).
-    """
-    cancel_word_game_timer(session)
-    if bot_message is None:
-        return
-    seconds = max(1, min(WORD_GAME_TURN_SECONDS, int(seconds)))
-    session["turn_id"] = session.get("turn_id", 0) + 1
-    session["timer_task"] = asyncio.create_task(
-        word_game_turn_countdown(key, session, session["turn_id"], bot_message, seconds)
-    )
-
-
-async def word_game_turn_countdown(key, session, turn_id, bot_message, seconds=WORD_GAME_TURN_SECONDS):
-    """Đếm ngược bằng cách edit số cuối tin nhắn (thêu thùa... 10 -> 9 -> ... -> 0);
-    về 0 mà chưa nối thì xử thua luôn."""
-    # Nội dung gốc đã kết thúc bằng số giây; tách phần chữ để edit số đếm.
-    base = re.sub(r"\s*\d+\s*$", "", bot_message.content or "")
-    start = time.monotonic()
-    try:
-        for remaining in range(seconds, -1, -1):
-            delay = start + (seconds - remaining) - time.monotonic()
-            if delay > 0:
-                await asyncio.sleep(delay)
-            if (
-                word_game_sessions.get(key) is not session
-                or session.get("turn_id") != turn_id
-                or session["state"] != "active"
-            ):
-                return
-            if remaining != seconds:  # tin gửi ra đã hiện sẵn số đầu
-                try:
-                    await bot_message.edit(content=f"{base} {remaining}")
-                except discord.HTTPException:
-                    pass
-        async with word_game_locks[key]:
-            if (
-                word_game_sessions.get(key) is not session
-                or session.get("turn_id") != turn_id
-                or session["state"] != "active"
-            ):
-                return
-            session.pop("timer_task", None)
-            word_game_sessions.pop(key, None)
-            save_word_game_sessions()
-            profile = game_profiles.get(str(key[1]))
-            if profile is None:
-                return
-            update_game_result(profile, won=False)
-            sent = await bot_message.reply(
-                f"<@{key[1]}> hết {WORD_GAME_TURN_SECONDS} giây rồi\nm thua mất {session['bet']:,}đ\n"
-                f"số dư giờ: {profile['balance']:,}đ",
-                allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=True),
-            )
-            record_word_game_message(session, sent)
-            # Chủ bot: gắn feedback để kịp ý kiến vụ hết giờ.
-            await attach_game_feedback(sent, session, "teach", session.get("last_word", ""))
-            await archive_and_cleanup_word_game(session, bot_message.channel, won=False)
-    except asyncio.CancelledError:
-        raise
-    except discord.HTTPException as exc:
-        log.warning("Đếm giờ nối từ lỗi: %s", exc)
-
-
-# ==================== EMOJI FEEDBACK (chỉ chủ bot) ====================
-feedback_targets = {}  # message_id -> {"kind": "bot_move"/"teach", "phrase": str, "expires": ts}
-pending_teach = {}     # prompt_message_id -> expires; chủ bot reply tin này để dạy từ
-
-
-def _prune_feedback():
-    now = time.time()
-    for store in (feedback_targets, pending_teach):
-        for mid in [m for m, v in store.items()
-                    if (v["expires"] if isinstance(v, dict) else v) < now]:
-            store.pop(mid, None)
-
-
-async def attach_game_feedback(sent_message, session, kind, phrase):
-    """Gắn emoji chấm từ. Ván chủ bot: 📝 (+☠️ trên câu bot nối). Ván người khác: ❌
-    trên câu người chơi + câu bot để chủ bot cấm cụm."""
-    if sent_message is None:
-        return
-    _prune_feedback()
-    canonical = canonical_word_game_text(phrase) if phrase else ""
-    is_phrase = kind in ("bot_move", "player_move") and len(canonical.split()) == 2
-    if is_phrase and canonical in owner_verified_phrases:
-        # Cụm đã xác minh: chỉ 🔒 để chủ bot biết khỏi kiểm lại (bấm 🔒 để bỏ xác minh).
-        emojis = [VERIFIED_MARK_EMOJI]
-    elif session.get("player_id") == OWNER_ID:
-        # Ván chủ bot: câu BOT nối 📝(sai)+☠️(từ chết); câu CHỦ BOT gõ ☠️(từ chết, bot học);
-        # tin chấm sai/bí 📝(dạy từ). Câu nối thêm ✅ để xác minh đúng.
-        emojis = {
-            "bot_move": [FEEDBACK_EMOJI, DEADWORD_EMOJI],
-            "player_move": [DEADWORD_EMOJI],
-            "teach": [FEEDBACK_EMOJI],
-        }.get(kind, [])
-        if is_phrase:
-            emojis = emojis + [VERIFY_EMOJI]
-    else:
-        # Ván người khác: câu người chơi & bot ❌(cấm)+☠️(từ chết, bot học)+✅(xác minh); tin bí/thua 📝(dạy).
-        emojis = {
-            "bot_move": [DELETE_EMOJI, DEADWORD_EMOJI],
-            "player_move": [DELETE_EMOJI, DEADWORD_EMOJI],
-            "teach": [FEEDBACK_EMOJI],
-        }.get(kind, [])
-        if is_phrase:
-            emojis = emojis + [VERIFY_EMOJI]
-    if not emojis:
-        return
-    feedback_targets[sent_message.id] = {
-        "kind": kind,
-        "phrase": phrase or "",
-        "expires": time.time() + FEEDBACK_EXPIRE_SECONDS,
-    }
-    for emoji in emojis:
-        try:
-            await sent_message.add_reaction(emoji)
-        except discord.HTTPException:
-            pass
-
-
-async def register_word_game_strike(message, session, phrase_key, profane=False, foreign=False, reason=None):
-    """Từ sai/vô nghĩa không thua ngay: khịa tăng dần, đủ 4 lần trong ván mới xử thua."""
-    session["strikes"] = session.get("strikes", 0) + 1
-    strikes = session["strikes"]
-    if strikes >= WORD_GAME_MAX_STRIKES:
-        await finish_word_game_loss(message, session, "sai lần 4 rồi, hết cứu")
-        return
-    if reason:
-        # Lý do cụ thể (sai chữ đầu, cụm dùng rồi): nói thẳng để người chơi biết sửa gì,
-        # không dùng câu 'là cái deo j' gây hiểu nhầm là từ vô nghĩa.
-        text = reason
-    elif foreign:
-        text = "nối từ tiếng Việt thôi nha, tiếng Anh không tính" if strikes <= 2 else "??"
-    elif profane:
-        # Không lặp lại từ tục trong câu trả lời.
-        text = "chửi tục không tính nha, nói cụm sạch đi" if strikes == 1 \
-            else ("lại tục nữa, nhắc lần cuối đó" if strikes == 2 else "??")
-    elif strikes == 1:
-        text = f'từ "{phrase_key}" là cái deo j?'
-    elif strikes == 2:
-        text = f'"{phrase_key}" là cái j nữa?'
-    else:
-        text = "??"
-    session["updated_at"] = time.time()
-    sent = await send_word_game_reply(
-        message, session, f"{text}... {WORD_GAME_TURN_SECONDS}",
-    )
-    # Chủ bot bấm 📝 trên tin chấm sai này = bot chấm oan, muốn dạy từ đúng.
-    await attach_game_feedback(sent, session, "teach", phrase_key)
-    start_word_game_timer((message.channel.id, message.author.id), session, sent)
-
-
-async def _finish_cleanup(message, session, won):
-    # Không xóa tin nữa: chỉ lưu biên bản, giữ nguyên tin trong kênh để còn bấm emoji.
-    await archive_and_cleanup_word_game(session, message.channel, won)
-
-
-async def finish_word_game_win(message, session):
-    key = (message.channel.id, message.author.id)
-    profile = game_profile_for(message.author)
-    prize = session["bet"] * 2
-    profile["balance"] += prize
-    update_game_result(profile, won=True)
-    cancel_word_game_timer(session)
-    word_game_sessions.pop(key, None)
-    # Bot bí ở 'last_word' -> ghi lại cho gheptu (từ người chơi nói mà bot không biết nối).
-    record_bot_stuck_word(session.get("last_word", ""))
-    # TỰ HỌC ngay: bot vừa kết ở từ đầu của cụm cuối rồi bị dồn tới từ bí -> NÉ từ đó lần sau.
-    trap = canonical_word_game_text(session.get("current_phrase", "")).split()
-    if len(trap) == 2 and trap[0] not in bot_avoid_end_words:
-        bot_avoid_end_words.add(trap[0])
-        save_owner_feedback()
-    sent = await send_word_game_reply(
-        message,
-        session,
-        f"t bí từ rồi\nm thắng +{prize:,}đ\nsố dư giờ: {profile['balance']:,}đ",
-    )
-    # Chủ bot bấm 📝 trên tin bí từ = muốn dạy bot cụm nối được ở đây.
-    await attach_game_feedback(sent, session, "teach", session.get("last_word", ""))
-    await _finish_cleanup(message, session, won=True)
-
-
-async def finish_word_game_loss(message, session, reason=""):
-    key = (message.channel.id, message.author.id)
-    profile = game_profile_for(message.author)
-    update_game_result(profile, won=False)
-    cancel_word_game_timer(session)
-    word_game_sessions.pop(key, None)
-    prefix = f"{reason}\n" if reason else ""
-    sent = await send_word_game_reply(
-        message,
-        session,
-        f"{prefix}m thua mất {session['bet']:,}đ\nsố dư giờ: {profile['balance']:,}đ",
-    )
-    # Chủ bot bấm 📝 = xử thua này có vấn đề, muốn dạy/ý kiến.
-    await attach_game_feedback(sent, session, "teach", session.get("last_word", ""))
-    await _finish_cleanup(message, session, won=False)
-
-
-async def handle_word_game_session(message, prompt, session):
-    record_word_game_message(session, message)
-    if session.get("frozen"):
-        # Ván đang đóng băng chờ update xong; không xử lý lượt, không tính giờ.
-        await send_word_game_reply(
-            message, session, "ván đang đóng băng chờ t update xong, đợi đếm xong đã",
-        )
-        return
-    now = time.time()
-    if now - session["updated_at"] > WORD_GAME_TIMEOUT_SECONDS:
-        if session["state"] == "active":
-            await finish_word_game_loss(message, session, "quá 5 phút không nối, xử thua")
-        else:
-            word_game_sessions.pop((message.channel.id, message.author.id), None)
-            await send_word_game_reply(message, session, "hết 5 phút rồi, t hủy kèo cược")
-        return
-
-    plain = normalize_word_game_text(prompt)
-    if is_word_game_status_request(plain):
-        if session["state"] == "waiting_bet":
-            await send_word_game_reply(message, session, "đang chờ m nhập tiền cược")
-        else:
-            await send_word_game_reply(
-                message,
-                session,
-                f'đang chơi, m phải nối 2 từ bắt đầu bằng "{session["last_word"]}"',
-            )
-        return
-    if is_word_game_request(plain):
-        state_text = "đang chờ m đặt cược rồi" if session["state"] == "waiting_bet" else "đang chơi rồi, nối câu hiện tại đi"
-        await send_word_game_reply(message, session, state_text)
-        return
-    if plain in {"huy", "dung", "bo cuoc", "chiu"}:
-        if session["state"] == "active":
-            await finish_word_game_loss(message, session, "m bỏ cuộc")
-        else:
-            word_game_sessions.pop((message.channel.id, message.author.id), None)
-            await send_word_game_reply(message, session, "ok hủy kèo")
-        return
-
-    profile = game_profile_for(message.author)
-    if session["state"] == "waiting_bet":
-        bet = parse_word_game_bet(prompt)
-        cap = min(profile["balance"], WORD_GAME_MAX_BET)
-        if bet is None or bet > cap:
-            await send_word_game_reply(
-                message,
-                session,
-                f"tiền cược phải từ 1đ tới {cap:,}đ (tối đa {WORD_GAME_MAX_BET:,}đ/ván)",
-            )
-            return
-        profile["balance"] -= bet
-        save_game_data()
-        start_phrase = choose_word_game_start()
-        words = canonical_word_game_text(start_phrase).split()
-        session.update({
-            "state": "active",
-            "bet": bet,
-            "current_phrase": start_phrase,
-            "last_word": words[-1],
-            "used_phrases": {canonical_word_game_text(start_phrase)},
-            "used_required_words": {words[-1]},
-            "strikes": 0,
-            "started_at": now,
-            "updated_at": now,
-        })
-        sent = await send_word_game_reply(
+    if is_loan_request(plain, prompt):
+        error, info = await take_loan(message.author, amount_from_intent(plain))
+        await send_reply(
             message,
-            session,
-            f"ok cược {bet:,}đ · đúng 2 từ, nối chữ cuối, không lặp/đảo, "
-            f"sai 4 lần thua, {WORD_GAME_TURN_SECONDS} giây mỗi lượt\n"
-            f"\n**{start_phrase}**... {WORD_GAME_TURN_SECONDS}",
+            error or f"vay {info['amount']:,}đ ok\nsố dư: {info['balance']:,}đ\n🔴 nợ: {info['debt']:,}đ",
+            remember=False,
         )
-        # Chủ bot bấm 📝 trên câu bot nối = từ đó sai, gạch khỏi từ điển.
-        await attach_game_feedback(sent, session, "bot_move", start_phrase)
-        start_word_game_timer((message.channel.id, message.author.id), session, sent)
-        return
-
-    phrase_key = canonical_word_game_text(prompt)
-    words = phrase_key.split()
-    if not words:
-        # Tin chỉ có dấu câu/emoji kiểu "?" không phải lượt chơi, nhắc chứ không xử thua.
-        await send_word_game_reply(
-            message,
-            session,
-            f'đang chơi mà, nối 2 từ bắt đầu bằng "{session["last_word"]}" đi, muốn nghỉ thì nói bỏ cuộc',
-        )
-        return
-    # Người chơi đã ra lượt thật, dừng đồng hồ 10 giây trong lúc chấm.
-    cancel_word_game_timer(session)
-    used_required_words = session.setdefault("used_required_words", {session["last_word"]})
-    if any(word in WORD_GAME_BANNED_WORDS for word in words):
-        await register_word_game_strike(message, session, phrase_key, profane=True)
-        return
-    if phrase_has_foreign(phrase_key):
-        await register_word_game_strike(message, session, phrase_key, foreign=True)
-        return
-    if phrase_has_forbidden(phrase_key):
-        bad = next(
-            (w for w in canonical_word_game_text(phrase_key).split() if w in WORD_GAME_FORBIDDEN_WORDS),
-            "đó",
-        )
-        await register_word_game_strike(
-            message, session, phrase_key,
-            reason=f'"{bad}" là từ cấm trong game, đổi từ khác đi',
-        )
-        return
-    # Tách lý do strike để báo ĐÚNG lỗi: 'thừa' vs 'thửa' nhìn gần giống nhau,
-    # báo 'là cái deo j' làm người chơi tưởng từ vô nghĩa rồi thua oan cả ván.
-    if len(words) != 2:
-        await register_word_game_strike(message, session, phrase_key)
-        return
-    if words[0] != session["last_word"]:
-        await register_word_game_strike(
-            message, session, phrase_key,
-            reason=f'phải bắt đầu bằng "{session["last_word"]}" nha, m đang gõ "{words[0]}"',
-        )
-        return
-    if phrase_key in session["used_phrases"]:
-        await register_word_game_strike(
-            message, session, phrase_key, reason="cụm đó dùng rồi, đổi cụm khác",
-        )
-        return
-    # Cấm ĐẢO NGƯỢC cụm đã dùng (dán tem -> tem dán) để lách luật nối lại về từ cũ.
-    if reverses_used_phrase(phrase_key, session["used_phrases"]):
-        await register_word_game_strike(
-            message, session, phrase_key, reason="cấm đảo ngược cụm đã dùng nha, đổi cụm khác",
-        )
-        return
-    # Chống bug: người chơi ghép bừa từ + TỪ CỤT (làng ngợm, truyện ngợm) để ép bot bí.
-    # Cụm kết ở từ không có đường nối mà KHÔNG phải cụm thật (trong từ điển/đã xác minh) -> chặn.
-    if is_dead_end_exploit(phrase_key):
-        await register_word_game_strike(
-            message, session, phrase_key,
-            reason=f'"{phrase_key}" không phải cụm có thật, đừng ghép bừa với từ cụt',
-        )
-        return
-    # Từ bịa/vô nghĩa (có tiếng không tồn tại trong kho) -> AI phải xác nhận gắt, mơ hồ là chặn.
-    strict = phrase_has_unknown_word(phrase_key)
-    if await judge_word_game_phrase(phrase_key, source="người chơi", strict=strict) is False:
-        await register_word_game_strike(
-            message, session, phrase_key,
-            reason=("cụm này vô nghĩa/từ bịa, chơi từ có thật đi" if strict else None),
-        )
-        return
-
-    session["used_phrases"].add(phrase_key)
-    used_required_words.add(words[-1])
-    session["current_phrase"] = phrase_key
-    session["last_word"] = words[-1]
-    session["updated_at"] = now
-    # Ván người khác: gắn ❌ dưới câu người chơi để chủ bot cấm cụm nếu thấy sai.
-    await attach_game_feedback(message, session, "player_move", phrase_key)
-
-    response = await choose_semantic_word_response(
-        session["last_word"], session["used_phrases"], used_required_words,
-    )
-    if response is None:
-        await finish_word_game_win(message, session)
-        return
-
-    response_normalized = canonical_word_game_text(response)
-    response_words = response_normalized.split()
-    session["used_phrases"].add(response_normalized)
-    used_required_words.add(response_words[-1])
-    session["current_phrase"] = response
-    session["last_word"] = response_words[-1]
-    session["updated_at"] = time.time()
-
-    # Bot dồn được người chơi tới TỪ CHẾT (chủ bot đánh dấu ☠️): thua luôn, khỏi đếm giờ.
-    if response_words[-1] in owner_dead_words:
-        await finish_word_game_loss(
-            message,
-            session,
-            f't nối: **{response}**\n"{response_words[-1]}" là từ chết ☠️ hết đường nối',
-        )
-        return
-
-    sent = await send_word_game_reply(
-        message,
-        session,
-        f"**{response}**... {WORD_GAME_TURN_SECONDS}",
-    )
-    # Chủ bot bấm 📝 trên câu bot nối = từ đó sai, gạch khỏi từ điển.
-    await attach_game_feedback(sent, session, "bot_move", response)
-    start_word_game_timer((message.channel.id, message.author.id), session, sent)
-
-
-async def handle_word_game_intents(message, prompt, invoked, replied_message=None):
-    """Return True khi profile/game đã xử lý và on_message phải dừng."""
-    key = (message.channel.id, message.author.id)
-    if key not in word_game_sessions and not invoked:
-        return False
-    # Khoá theo từng người chơi: tin sau phải chờ tin trước xử lý xong,
-    # tránh 2 tin cùng lúc làm ván bị xử thua oan rồi biến mất.
-    async with word_game_locks[key]:
-        session = word_game_sessions.get(key)
-        if session:
-            await handle_word_game_session(message, prompt, session)
-            save_word_game_sessions()
-            return True
-        if not invoked:
-            return False
-
-        plain = normalize_word_game_text(prompt)
-        if is_word_game_status_request(plain):
-            await send_reply(message, "không có ván nối từ nào đang chạy, gọi t chơi nối từ lại đi", remember=False)
-            return True
-        if (
-            replied_message
-            and bot.user
-            and replied_message.author.id == bot.user.id
-            and looks_like_word_game_reply(replied_message.content)
-            and not is_word_game_request(plain)
-            and not is_create_game_account_request(plain)
-            and not is_game_profile_request(plain)
-        ):
-            await send_reply(
-                message,
-                "ván trong tin nhắn đó không còn chạy, chắc t vừa restart; gọi nối từ để mở ván mới",
-                remember=False,
-            )
-            return True
-        if is_create_game_account_request(plain):
-            profile, created = get_or_create_game_profile(message.author)
-            heading = "tạo xong tài khoản cho m rồi" if created else "m có tài khoản rồi đây"
-            await send_reply(message, format_game_profile(profile, heading), remember=False)
-            return True
-        if is_daily_request(plain):
-            error, info = await claim_daily_reward(message.author)
-            await send_reply(message, error or format_daily_result(info), remember=False)
-            return True
-        if is_loan_request(plain, prompt):
-            error, info = await take_loan(message.author, amount_from_intent(plain))
-            await send_reply(
-                message,
-                error or f"vay {info['amount']:,}đ ok\nsố dư: {info['balance']:,}đ\n🔴 nợ: {info['debt']:,}đ",
-                remember=False,
-            )
-            return True
-        if is_repay_request(plain):
-            error, info = await repay_loan(message.author, amount_from_intent(plain))
-            if error:
-                await send_reply(message, error, remember=False)
-            else:
-                tail = f"🔴 nợ còn: {info['debt']:,}đ" if info["debt"] else "hết nợ r, nhẹ nợ"
-                await send_reply(message, f"trả {info['paid']:,}đ nợ\nsố dư: {info['balance']:,}đ\n{tail}", remember=False)
-            return True
-        if is_debt_request(plain, prompt):
-            profile = game_profile_for(message.author)
-            if profile is None:
-                await send_reply(message, "tạo tài khoản trước đã, ping t rồi nói tạo tài khoản", remember=False)
-            else:
-                debt = int(profile.get("debt", 0))
-                await send_reply(message, f"🔴 nợ của m: {debt:,}đ" if debt else "m sạch nợ, ngon", remember=False)
-            return True
-        if is_game_profile_request(plain):
-            profile = game_profile_for(message.author)
-            if profile is None:
-                await send_reply(message, "tạo tài khoản trước đã, ping t rồi nói tạo tài khoản", remember=False)
-            else:
-                await send_reply(message, format_game_profile(profile), remember=False)
-            return True
-        if is_word_game_request(plain):
-            profile = game_profile_for(message.author)
-            if profile is None:
-                await send_reply(message, "tạo tài khoản trước đã, ping t rồi nói tạo tài khoản", remember=False)
-                return True
-            if profile["balance"] <= 0:
-                await send_reply(message, "m hết tiền rồi nên chưa đặt cược được", remember=False)
-                return True
-            session = {
-                "state": "waiting_bet",
-                "bet": 0,
-                "current_phrase": "",
-                "last_word": "",
-                "used_phrases": set(),
-                "strikes": 0,
-                "started_at": time.time(),
-                "updated_at": time.time(),
-                "game_id": message.id,
-                "player_id": message.author.id,
-                "player_name": message.author.display_name,
-                "guild_name": getattr(message.guild, "name", "không rõ"),
-                "source_channel_name": getattr(message.channel, "name", str(message.channel.id)),
-                "game_messages": [],
-            }
-            word_game_sessions[key] = session
-            record_word_game_message(session, message)
-            save_word_game_sessions()
-            await send_word_game_reply(
-                message,
-                session,
-                f"đặt bao nhiêu tiền, số dư m có {profile['balance']:,}đ\n"
-                "thắng ăn gấp đôi thua mất cược",
-            )
-            return True
-        return False
+        return True
+    if is_repay_request(plain):
+        error, info = await repay_loan(message.author, amount_from_intent(plain))
+        if error:
+            await send_reply(message, error, remember=False)
+        else:
+            tail = f"🔴 nợ còn: {info['debt']:,}đ" if info["debt"] else "hết nợ r, nhẹ nợ"
+            await send_reply(message, f"trả {info['paid']:,}đ nợ\nsố dư: {info['balance']:,}đ\n{tail}", remember=False)
+        return True
+    if is_debt_request(plain, prompt):
+        profile = game_profile_for(message.author)
+        if profile is None:
+            await send_reply(message, "tạo tài khoản trước đã, ping t rồi nói tạo tài khoản", remember=False)
+        else:
+            debt = int(profile.get("debt", 0))
+            await send_reply(message, f"🔴 nợ của m: {debt:,}đ" if debt else "m sạch nợ, ngon", remember=False)
+        return True
+    if is_game_profile_request(plain):
+        profile = game_profile_for(message.author)
+        if profile is None:
+            await send_reply(message, "tạo tài khoản trước đã, ping t rồi nói tạo tài khoản", remember=False)
+        else:
+            await send_reply(message, format_game_profile(profile), remember=False)
+        return True
+    return False
 
 
 # ==================== ZUN OS ====================
@@ -5529,19 +3730,9 @@ class ZunOSView(discord.ui.View):
                 f"số dư: {balance:,}đ\n"
                 "──────────────────────\n"
                 "/trade   chuyển tiền\n"
-                "nối từ   thắng ăn x2"
+                "/daily   điểm danh nhận tiền"
             )
             embed.add_field(name="💰 Ví tiền", value=self._frame(body), inline=False)
-        elif app == "game":
-            body = (
-                "NỐI TỪ CƯỢC TIỀN\n"
-                "──────────────────────\n"
-                "mở ván : nhắn 'nối từ'\n"
-                "luật   : 2 từ, nối chữ cuối\n"
-                "10 giây mỗi lượt\n"
-                "sai 4 lần trong ván là thua"
-            )
-            embed.add_field(name="🎮 Mini game", value=self._frame(body), inline=False)
         elif app == "help":
             embed.add_field(name="📖 Help", value=build_help_text()[:1024], inline=False)
         elif app == "settings":
@@ -5568,7 +3759,6 @@ class ZunOSView(discord.ui.View):
         self.clear_items()
         primary, secondary = discord.ButtonStyle.primary, discord.ButtonStyle.secondary
         self._add_button("👤", "Profile", primary, 0, lambda i: self.open_app(i, "profile"))
-        self._add_button("🎮", "Mini game", primary, 0, lambda i: self.open_app(i, "game"))
         self._add_button("💰", "Ví tiền", primary, 0, lambda i: self.open_app(i, "wallet"))
         self._add_button("📖", "Help", secondary, 1, lambda i: self.open_app(i, "help"))
         self._add_button("⚙️", "Cài đặt", secondary, 1, lambda i: self.open_app(i, "settings"))
@@ -6127,15 +4317,6 @@ def nam_situation_context(text):
     """Nhận ra Nấm đang nhắc vụ gì để Zun không hỏi lại từ đầu, phản ứng đúng vibe."""
     plain = normalize_chat_text(text)
     hints = []
-    if any(k in plain for k in (
-        "nhang nhang", "noi tu", "luon", "bot luon", "file thua",
-        "thang dau", "mang em", "200k", "200 k", "xu thua", "thua mat",
-    )):
-        hints.append(
-            "Nấm đang nhắc vụ mini game nối từ (bot từng nối ra 'nhàng nhàng' rồi xử Nấm thua mất tiền cược). "
-            "Zun HIỂU NGAY, không hỏi lại từ đầu. Dỗ em trước rồi nhận check/fix; nếu Nấm có ảnh/log thì bảo gửi; "
-            "lỗi bot thật thì nhận sửa/bù. Không giải thích dài."
-        )
     if any(k in plain for k in (
         "daily", "hang ngay", "phan thuong", "owodaily", "owo",
         "vay", "no do", "so do", "muon tien",
@@ -6847,6 +5028,11 @@ async def ai_chat(gid, key, prompt, extra_context="", user_name="", image_blocks
         now_vn = _vn(time.time())
         weekday = ("thứ hai", "thứ ba", "thứ tư", "thứ năm", "thứ sáu", "thứ bảy", "chủ nhật")[now_vn.weekday()]
         chat_rule += f"\n[Giờ Việt Nam lúc này: {weekday} {now_vn.strftime('%d/%m/%Y %H:%M')}. Hỏi ngày giờ thì dùng đúng mốc này.]"
+    if "noi tu" in normalize_game_text(prompt):
+        chat_rule += (
+            "\n[Trò nối từ đã gỡ khỏi Zun, không chơi được nữa. Ai rủ chơi hay hỏi về nối từ thì nói thật là "
+            "boss gỡ trò đó rồi, bằng giọng của Zun; KHÔNG giả vờ mở ván, không tự nối từ.]"
+        )
     serious = code_mode or help_mode or factual or bool(image_blocks) or bool(server_block) or bool(
         extra_context and "[Nội dung file" in extra_context
     )
@@ -7441,161 +5627,6 @@ _synced = False
 _backup_started = False
 
 
-def _phrase_from_message(msg):
-    """Đọc cụm 2 từ từ nội dung tin nối từ (câu bot **X Y**... N hoặc câu người chơi X Y)."""
-    content = msg.content or ""
-    m = re.search(r"\*\*([^\*]+?)\*\*", content)
-    candidate = m.group(1) if m else content
-    candidate = re.sub(r"<@!?\d+>", " ", candidate)
-    candidate = re.sub(r"\.\.\.\s*\d+\s*$", "", candidate).strip()
-    canonical = canonical_word_game_text(candidate)
-    return canonical if len(canonical.split()) == 2 else None
-
-
-async def _resolve_feedback(payload):
-    """(kind, phrase). Ưu tiên feedback_targets đang chạy; hết thì đọc lại từ nội dung tin
-    -> trận cũ / sau khi bot restart vẫn bấm emoji được."""
-    _prune_feedback()
-    target = feedback_targets.get(payload.message_id)
-    if target is not None:
-        return target["kind"], target["phrase"]
-    channel = bot.get_channel(payload.channel_id)
-    if channel is None:
-        return None, None
-    try:
-        msg = await channel.fetch_message(payload.message_id)
-    except discord.HTTPException:
-        return None, None
-    is_bot = bool(bot.user and msg.author.id == bot.user.id)
-    phrase = _phrase_from_message(msg)
-    if phrase:
-        return ("bot_move" if is_bot else "player_move"), phrase
-    if is_bot:
-        return "teach", ""  # tin bí/thua/chấm sai của bot -> dạy từ
-    return None, None
-
-
-@bot.event
-async def on_raw_reaction_add(payload):
-    """Emoji feedback nối từ, chỉ chủ bot: 📝 (sai/dạy), ☠️ (từ chết + học), ❌ (cấm cụm)."""
-    if payload.user_id != OWNER_ID:
-        return
-    emoji = str(payload.emoji)
-    if emoji not in (FEEDBACK_EMOJI, DEADWORD_EMOJI, DELETE_EMOJI, VERIFY_EMOJI, VERIFIED_MARK_EMOJI):
-        return
-    kind, phrase = await _resolve_feedback(payload)
-    if kind is None:
-        return
-    channel = bot.get_channel(payload.channel_id)
-    if channel is None:
-        return
-    key = (payload.message_id, emoji)
-    try:
-        if emoji == VERIFY_EMOJI:
-            # ✅ xác minh cụm ĐÚNG: lock lại (valid + reusable), lần sau chỉ hiện 🔒.
-            canonical = canonical_word_game_text(phrase)
-            if len(canonical.split()) != 2:
-                return
-            owner_verified_phrases.add(canonical)
-            owner_invalid_phrases.discard(canonical)
-            word_game_validity_cache[canonical] = True
-            learn_word_phrase(canonical)
-            save_owner_feedback()
-            reaction_undo[key] = {"type": "verify", "phrase": canonical}
-            await channel.send(f'ok, "{phrase}" đã xác minh ✅ — lần sau khỏi kiểm lại')
-        elif emoji == VERIFIED_MARK_EMOJI:
-            # 🔒 trên cụm đã xác minh: bỏ xác minh để kiểm/sửa lại.
-            canonical = canonical_word_game_text(phrase)
-            owner_verified_phrases.discard(canonical)
-            save_owner_feedback()
-            reaction_undo[key] = {"type": "unverify", "phrase": canonical}
-            await channel.send(f'ok, bỏ xác minh "{phrase}", lần sau kiểm lại được')
-        elif emoji == DEADWORD_EMOJI:
-            canonical = canonical_word_game_text(phrase)
-            words = canonical.split()
-            if len(words) != 2:
-                return
-            dead = words[-1]
-            owner_dead_words.add(dead)
-            save_owner_feedback()
-            refresh_bot_avoid_words()
-            undo = {"type": "dead", "word": dead}
-            text = f'ok, "{dead}" là từ chết ☠️ — từ giờ dồn tới "{dead}" là thua luôn'
-            if kind == "player_move":
-                # Từ người chơi: bot HỌC cụm này để nối làm bẫy lần sau.
-                learn_word_phrase(canonical)
-                undo["learned"] = canonical
-                text += f'; t học "{phrase}" để nối lại'
-            reaction_undo[key] = undo
-            await channel.send(text)
-        elif kind == "teach":
-            # 📝 trên tin bí/chấm sai: mở phiên dạy, chủ bot reply cụm đúng.
-            prompt = await channel.send(
-                "từ đúng là gì? reply tin này với đúng cụm 2 từ, t học luôn"
-            )
-            pending_teach[prompt.id] = {"expires": time.time() + FEEDBACK_EXPIRE_SECONDS, "undo_key": key}
-            reaction_undo[key] = {"type": "teach", "prompt_id": prompt.id, "learned": None}
-        else:
-            # 📝 hoặc ❌ trên câu nối: cụm SAI, gạch vĩnh viễn.
-            canonical = canonical_word_game_text(phrase)
-            if len(canonical.split()) != 2:
-                return
-            flag_phrase_invalid(canonical)
-            reaction_undo[key] = {"type": "invalid", "phrase": canonical}
-            await channel.send(f'ok, t gạch "{phrase}" khỏi từ điển, không dùng lại nữa')
-    except discord.HTTPException as exc:
-        log.warning("Feedback nối từ lỗi: %s", exc)
-
-
-@bot.event
-async def on_raw_reaction_remove(payload):
-    """Gỡ emoji = hoàn tác đúng hành động vừa làm (bấm nhầm thì gỡ ra)."""
-    if payload.user_id != OWNER_ID:
-        return
-    emoji = str(payload.emoji)
-    info = reaction_undo.pop((payload.message_id, emoji), None)
-    if info is None:
-        return
-    channel = bot.get_channel(payload.channel_id)
-    try:
-        if info["type"] == "verify":
-            owner_verified_phrases.discard(info["phrase"])
-            save_owner_feedback()
-            if channel:
-                await channel.send(f'ok gỡ xác minh "{info["phrase"]}"')
-        elif info["type"] == "unverify":
-            owner_verified_phrases.add(info["phrase"])
-            save_owner_feedback()
-            if channel:
-                await channel.send(f'ok, xác minh lại "{info["phrase"]}"')
-        elif info["type"] == "invalid":
-            unflag_phrase_invalid(info["phrase"])
-            if channel:
-                await channel.send(f'ok gỡ, "{info["phrase"]}" dùng lại được')
-        elif info["type"] == "dead":
-            owner_dead_words.discard(info["word"])
-            save_owner_feedback()
-            refresh_bot_avoid_words()
-            if info.get("learned"):
-                unlearn_phrase(info["learned"])
-            if channel:
-                await channel.send(f'ok gỡ, "{info["word"]}" hết là từ chết')
-        elif info["type"] == "teach":
-            pending_teach.pop(info.get("prompt_id"), None)
-            if info.get("learned"):
-                unlearn_phrase(info["learned"])
-            if channel and info.get("prompt_id"):
-                try:
-                    old = await channel.fetch_message(info["prompt_id"])
-                    await old.delete()
-                except discord.HTTPException:
-                    pass
-            if channel:
-                await channel.send("ok bỏ, khỏi dạy nữa")
-    except discord.HTTPException as exc:
-        log.warning("Hoàn tác feedback lỗi: %s", exc)
-
-
 @bot.event
 async def on_ready():
     global _synced, _backup_started
@@ -7610,97 +5641,13 @@ async def on_ready():
     if not _backup_started:
         _backup_started = True
         register_shutdown_handlers()
-        # Render chạy chồng instance khi deploy: chờ instance cũ báo bảo trì + đẩy
+        # Render chạy chồng instance khi deploy: chờ instance cũ đẩy
         # bản backup cuối rồi mới khôi phục, không thì đọc phải dữ liệu cũ.
         await asyncio.sleep(MAINTENANCE_RESTORE_DELAY_SECONDS)
         await restore_game_backup_from_dm()
-        await announce_maintenance_refunds()
         asyncio.create_task(game_backup_loop())
         asyncio.create_task(people_save_loop())
         asyncio.create_task(server_learn_loop())
-
-
-GHITU_EXPIRE_SECONDS = 15 * 60
-_GHITU_SKIP = {"xong", "skip", "bỏ qua", "bo qua", "-", "done", ""}
-_GHITU_CANCEL = {"huy", "hủy", "cancel", "dừng", "dung", "stop", "thôi", "thoi"}
-
-
-def _process_ghitu_lines(step, content):
-    """Xử lý từng dòng theo bước: invalid (cấm cụm), dead (từ chết), valid (xác minh)."""
-    added = 0
-    for raw in (content or "").splitlines():
-        line = raw.strip().strip("*").strip()
-        if not line:
-            continue
-        canonical = canonical_word_game_text(line)
-        words = canonical.split()
-        if step == "dead":
-            # Mỗi dòng: 1 từ chết, hoặc cụm 2 từ thì lấy chữ cuối.
-            word = words[-1] if words else ""
-            if word and not word_is_foreign(word) and word not in WORD_GAME_BANNED_WORDS:
-                owner_dead_words.add(word)
-                added += 1
-            continue
-        # invalid/valid cần cụm 2 từ tiếng Việt sạch.
-        if (
-            len(words) != 2 or words[0] == words[1]
-            or phrase_has_foreign(canonical)
-            or any(w in WORD_GAME_BANNED_WORDS for w in words)
-        ):
-            continue
-        if step == "invalid":
-            flag_phrase_invalid(canonical)
-            added += 1
-        elif step == "valid":
-            owner_verified_phrases.add(canonical)
-            owner_invalid_phrases.discard(canonical)
-            word_game_validity_cache[canonical] = True
-            learn_word_phrase(canonical)
-            added += 1
-    save_owner_feedback()
-    if step == "dead":
-        refresh_bot_avoid_words()  # có từ chết mới -> cập nhật từ né
-    return added
-
-
-async def _handle_ghitu_step(message, content):
-    sess = ghitu_sessions.get(OWNER_ID)
-    if not sess:
-        return
-    step = sess["step"]
-    if content.strip().lower() in _GHITU_CANCEL:
-        ghitu_sessions.pop(OWNER_ID, None)
-        await send_reply(message, "ok huỷ ghi từ", remember=False)
-        return
-    n = 0 if content.strip().lower() in _GHITU_SKIP else _process_ghitu_lines(step, content)
-    sess["counts"][step] = n
-    sess["expires"] = time.time() + GHITU_EXPIRE_SECONDS
-    if step == "invalid":
-        sess["step"] = "dead"
-        await send_reply(
-            message,
-            f"Đã xác minh ✅ {n} cụm KHÔNG HỢP LỆ.\n"
-            "giờ ghi các TỪ CHẾT, mỗi từ 1 dòng (bỏ qua thì gõ `xong`)",
-            remember=False,
-        )
-    elif step == "dead":
-        sess["step"] = "valid"
-        await send_reply(
-            message,
-            f"Đã xác minh ✅ {n} TỪ CHẾT.\n"
-            "giờ ghi các cụm HỢP LỆ, mỗi cụm 1 dòng (bỏ qua thì gõ `xong`)",
-            remember=False,
-        )
-    else:
-        counts = sess["counts"]
-        ghitu_sessions.pop(OWNER_ID, None)
-        await send_reply(
-            message,
-            f"Đã xác minh ✅ {n} cụm HỢP LỆ.\n"
-            f"xong hết: {counts.get('invalid', 0)} không hợp lệ · "
-            f"{counts.get('dead', 0)} từ chết · {n} hợp lệ",
-            remember=False,
-        )
 
 
 @bot.event
@@ -7716,7 +5663,6 @@ async def on_message(message):
     content = message.content or ""
     lowered = content.lower()
     key = (message.channel.id, message.author.id)
-    has_game_session = key in word_game_sessions
 
     # checkboss: debug boss mode - so id người gửi với OWNER_ID bot đang chạy.
     if re.fullmatch(r"!?checkboss", content.strip(), re.IGNORECASE):
@@ -7791,84 +5737,17 @@ async def on_message(message):
     if message.author.id == OWNER_ID and re.fullmatch(r"!?resettien", content.strip(), re.IGNORECASE):
         async with balance_lock:
             for profile in game_profiles.values():
-                profile["balance"] = WORD_GAME_START_BALANCE
+                profile["balance"] = GAME_START_BALANCE
                 profile["debt"] = 0
             save_game_data()
         await send_reply(
             message,
-            f"đã reset {len(game_profiles)} tài khoản về {WORD_GAME_START_BALANCE:,}đ, xoá sạch nợ",
+            f"đã reset {len(game_profiles)} tài khoản về {GAME_START_BALANCE:,}đ, xoá sạch nợ",
             remember=False,
         )
         return
 
-    # gomtu: gom tất cả cụm bot thu thập (chưa gom lần trước) thành 1 hàng dài.
-    if message.author.id == OWNER_ID and re.fullmatch(r"!?gomtu", content.strip(), re.IGNORECASE):
-        ensure_word_game_dictionary()  # đảm bảo đã nạp word_stats (sau restore)
-        # Bỏ cụm đã review (xác minh/cấm/từ chết) - có thể review sau khi đã thu thập.
-        new_phrases = [
-            p for p in collected_phrases
-            if p not in gomtu_exported and not _phrase_is_reviewed(p)
-        ]
-        if not new_phrases:
-            await send_reply(message, "chưa có cụm mới nào để gom", remember=False)
-            return
-        data = (", ".join(new_phrases)).encode("utf-8")
-        await message.reply(
-            f"gom {len(new_phrases)} cụm mới (tổng thu thập {len(collected_phrases)})",
-            file=discord.File(io.BytesIO(data), filename="gomtu.txt"),
-            mention_author=False,
-        )
-        gomtu_exported.update(new_phrases)
-        save_word_stats()
-        return
-    # gheptu: xuất các từ người chơi nói mà bot bí (để thêm từ ghép), trừ từ chết.
-    if message.author.id == OWNER_ID and re.fullmatch(r"!?gheptu", content.strip(), re.IGNORECASE):
-        ensure_word_game_dictionary()
-        # Bỏ từ chết + từ giờ bot đã có đáp án (đã thêm từ ghép) -> chỉ còn từ thật sự thiếu.
-        words = [
-            w for w in bot_stuck_words
-            if w not in owner_dead_words and not word_game_response_map.get(w)
-        ]
-        if not words:
-            await send_reply(message, "chưa có từ nào bot bí để ghép", remember=False)
-            return
-        data = ("\n".join(words) + "\n").encode("utf-8")
-        await message.reply(
-            f"{len(words)} từ bot bí (người chơi nói mà bot không biết nối) — thêm từ ghép cho mấy từ này",
-            file=discord.File(io.BytesIO(data), filename="gheptu.txt"),
-            mention_author=False,
-        )
-        return
-
-    # Lệnh !ghitu (chỉ chủ bot): mở wizard nhập hàng loạt invalid -> dead -> valid.
-    if message.author.id == OWNER_ID and content.strip().lower() == "!ghitu":
-        ghitu_sessions[OWNER_ID] = {
-            "step": "invalid",
-            "channel_id": message.channel.id,
-            "expires": time.time() + GHITU_EXPIRE_SECONDS,
-            "counts": {},
-        }
-        await send_reply(
-            message,
-            "ghi các cụm KHÔNG HỢP LỆ, mỗi cụm 1 dòng (dán 1 tin nhiều dòng cũng được).\n"
-            "bỏ qua bước này thì gõ `xong`, huỷ thì gõ `huỷ`",
-            remember=False,
-        )
-        return
-    # Đang trong wizard !ghitu: bắt nội dung theo từng bước.
-    ghitu = ghitu_sessions.get(OWNER_ID)
-    if (
-        message.author.id == OWNER_ID and ghitu
-        and ghitu["channel_id"] == message.channel.id
-    ):
-        if time.time() >= ghitu["expires"]:
-            ghitu_sessions.pop(OWNER_ID, None)
-        else:
-            await _handle_ghitu_step(message, content)
-            return
-
-    if not has_game_session:
-        remember_channel_message(message.channel.id, message.author.display_name, content)
+    remember_channel_message(message.channel.id, message.author.display_name, content)
 
     is_ask = bool(re.match(r"^!ask(?:\s|$)", content, re.IGNORECASE))
     mentioned = bot.user in message.mentions
@@ -7889,7 +5768,7 @@ async def on_message(message):
                 pass
     reply_to_bot = bool(ref and bot.user and ref.author.id == bot.user.id)
 
-    is_open_pc = bool(ZUN_OS_OPEN_RE.fullmatch(normalize_word_game_text(content)))
+    is_open_pc = bool(ZUN_OS_OPEN_RE.fullmatch(normalize_game_text(content)))
 
     # HỘI THOẠI LIÊN TỤC NHÓM VIP (boss + 2 người yêu): 1 người gọi "zun"/ping/reply là mở
     # phiên trong kênh; VIP khác ping bot là THAM GIA (2 người -> 3 người), xong ai trong
@@ -7921,13 +5800,13 @@ async def on_message(message):
 
     if not (
         is_ask or mentioned or wake or reply_to_bot or prefix_moderation
-        or text_economy_command or has_game_session or is_open_pc or owner_convo or owner_convo_check
+        or text_economy_command or is_open_pc or owner_convo or owner_convo_check
     ):
         return
 
     gid = get_gid(message)
 
-    # Game bắt cả tin cược/câu nối không ping bot và luôn chạy trước cooldown/roast/AI.
+    # Lệnh tiền / tài khoản chạy trước cooldown/roast/AI.
     if is_ask:
         prompt = content[5:].strip()
     else:
@@ -7935,38 +5814,11 @@ async def on_message(message):
     if text_economy_command and await handle_text_economy_command(message, content):
         return
 
-    # Chủ bot đang dạy từ (reply tin 'từ đúng là gì?'): học rồi dừng, không tính là lượt game.
-    if (
-        message.author.id == OWNER_ID
-        and message.reference
-        and message.reference.message_id in pending_teach
-    ):
-        teach_info = pending_teach.pop(message.reference.message_id, None)
-        taught = canonical_word_game_text(content)
-        taught_words = taught.split()
-        if (
-            len(taught_words) == 2
-            and taught_words[0] != taught_words[1]
-            and not phrase_has_foreign(taught)
-            and not any(w in WORD_GAME_BANNED_WORDS for w in taught_words)
-        ):
-            word_game_validity_cache[taught] = True
-            owner_invalid_phrases.discard(taught)
-            learn_word_phrase(taught)
-            # Ghi vào undo record để gỡ 📝 thì quên từ vừa dạy.
-            undo_key = teach_info.get("undo_key") if isinstance(teach_info, dict) else None
-            if undo_key and undo_key in reaction_undo:
-                reaction_undo[undo_key]["learned"] = taught
-            await send_reply(message, f'đã học "{taught}", lần sau t nhớ', remember=False)
-        else:
-            await send_reply(message, "cần đúng cụm 2 từ tiếng Việt nha, bấm 📝 rồi dạy lại", remember=False)
-        return
-
     invoked = is_ask or mentioned or wake or reply_to_bot
-    if await handle_word_game_intents(message, prompt, invoked, ref):
+    if await handle_game_intents(message, prompt, invoked):
         return
 
-    # Zun OS: máy tính ảo bằng embed + button, ưu tiên sau game để không phá ván.
+    # Zun OS: máy tính ảo bằng embed + button.
     if is_open_pc:
         await open_zun_os(message)
         return
@@ -8305,17 +6157,34 @@ ADMIN_INTENT_PROMPT = (
     '- create_invite: tạo link mời vào server ("đưa link sv", "cho xin invite"). Tham số: '
     'channel (bỏ trống = kênh hiện tại), max_age_hours (0 = vĩnh viễn, mặc định 0), max_uses (0 = vô hạn).\n'
     '- delete_messages: xoá tin nhắn/dọn spam trong kênh hiện tại. Tham số: target (người gửi, tuỳ chọn), '
-    'count (số tin tối đa, mặc định 5), contains (chỉ xoá tin chứa chuỗi này, tuỳ chọn, vd "youtu"). '
-    'Chủ server đang REPLY 1 tin và bảo xoá ("xoá tin này", "xoá liên kết spam này") thì để trống hết tham số '
-    '-> bot xoá đúng tin được reply.\n'
+    'count (số tin tối đa, mặc định 5), contains (chỉ xoá tin chứa chuỗi này, tuỳ chọn, vd "youtu"), '
+    'scope ("chat_with_bot" = xoá cả đoạn QUA LẠI giữa người ra lệnh và bot vừa rồi: "xoá hết tin nãy giờ", '
+    '"xoá đoạn test bot", "dọn mấy tin t với m vừa nhắn"), minutes (chỉ lấy tin trong N phút gần đây, tuỳ chọn), '
+    'since ("HH:MM" kiểu 24 giờ, giờ Việt Nam: xoá MỌI tin trong kênh từ mốc đó trở đi, của bất kỳ ai, vd "xoá tin từ 6h55 '
+    'trở đi" lúc đang 07:05 sáng -> since "06:55"; chọn mốc ĐÃ QUA gần nhất so với giờ hiện tại ghi trong ngữ cảnh), '
+    'until ("HH:MM", tuỳ chọn: chỉ tới mốc này, vd "từ 6h55 tới 7h"), '
+    'include_command (true khi họ bảo xoá "kể cả tin này" / "cả tin t vừa nhắn"), only_replied (true = chỉ xoá đúng '
+    '1 tin đang được REPLY). Đang reply 1 tin mà chỉ bảo "xoá tin này", "xoá cái này" -> only_replied true. Có chữ '
+    '"hết", "tất cả", "toàn bộ", "nãy giờ", "mấy tin" thì KHÔNG phải only_replied dù đang reply: dùng scope / count.\n'
     '- voice_mute / voice_unmute: tắt/mở MIC người đang trong voice. Tham số: target.\n'
     '- voice_deafen / voice_undeafen: chặn/mở NGHE của người trong voice. Tham số: target.\n'
     '- voice_move: chuyển người sang kênh voice khác. Tham số: target, channel (tên kênh voice đích).\n'
     '- voice_kick: đá người khỏi voice. Tham số: target.\n'
-    '- set_nickname: đổi biệt danh. Tham số: target, nickname (bỏ trống = xoá biệt danh).\n'
+    '- set_nickname: đổi biệt danh / tên hiện trong server của một người hoặc của chính bot. Tham số: target, nickname '
+    '(bỏ trống = xoá biệt danh), restore (true = trả về đúng tên trước lần đổi gần nhất: dùng khi chủ server bảo '
+    '"đổi lại như cũ", "trả tên cũ", "về tên ban đầu"; khi đó BỎ nickname, TUYỆT ĐỐI không tự đoán tên cũ là gì). Họ đã NÓI RA TÊN CỤ THỂ ("đổi thành X", "lấy tên X") '
+    'thì luôn điền nickname = X và KHÔNG đặt restore, kể cả khi X trùng một tên cũ.\n'
     '- pin_message / unpin_message: ghim/bỏ ghim tin đang được reply, không tham số.\n'
     '- lock_channel / unlock_channel: khoá/mở kênh (chặn @everyone nhắn). Tham số: channel (bỏ trống = kênh hiện tại).\n'
     '- send_message: bảo bot nhắn hộ. Tham số: channel (bỏ trống = kênh hiện tại), content.\n'
+    'ĐẠI TỪ trong lời người ra lệnh: "m", "mày", "bot", "zun", "bản thân m", "chính m" = BOT ZUN; '
+    '"t", "tao", "tôi", "mình" (và "anh", "em" khi họ tự xưng) = CHÍNH NGƯỜI RA LỆNH. target luôn điền bằng id số '
+    'ghi trong phần ngữ cảnh (id bot / id người ra lệnh / id người được tag), không điền "self", "me", "t", "m".\n'
+    'Tên mới mà là đại từ thì lấy TÊN ĐANG HIỆN của người đó chứ không lấy chữ cái: "đổi tên m thành t" = đặt biệt danh '
+    'của bot bằng đúng tên đang hiện của người ra lệnh; "đổi tên t giống thằng A" = lấy tên đang hiện của A. Chỉ lấy '
+    'nguyên chữ đó làm tên khi họ để nó trong ngoặc kép.\n'
+    'Câu nối tiếp thiếu chủ ngữ ("đổi thành X", "thôi lấy tên Y") ngay sau khi vừa bàn / vừa đổi tên ai thì vẫn là '
+    'set_nickname cho đúng người đó.\n'
     'CHỈ trả về đúng một JSON object: {"actions": [{...}, ...], "to_bot": true|false}.\n'
     '"to_bot" = tin nhắn có đang nói VỚI BOT Zun không: ra lệnh/hỏi/chat với bot -> true; '
     "boss đang nói chuyện với NGƯỜI KHÁC (đáp lời người được tag/reply, khịa họ, tán gẫu với họ) -> false và actions [].\n"
@@ -8338,7 +6207,7 @@ ADMIN_INTENT_PROMPT = (
 ADMIN_HINT_RE = re.compile(
     r"(?i)(mute|unmute|\bban\b|unban|kick|timeout|role|slowmode|invite"
     r"|mời|\blink\b|tạo|xóa|xoá|đổi|rename|chuyển|danh mục|kênh|tab|câm|\bđá\b|đuổi"
-    r"|hoàn tác|như cũ|cấm|gỡ|xử|phạt|quyền"
+    r"|hoàn tác|như cũ|tên cũ|trả lại|trả tên|cấm|gỡ|xử|phạt|quyền"
     r"|\bmic\b|voice|ghim|khoá|khóa|biệt danh|\bnick\b|nhắn|dọn|spam|\bpin\b)"
 )
 
@@ -8356,7 +6225,7 @@ def _extract_json_object(text):
 
 
 def _admin_norm(s):
-    """Chuẩn hoá tên để so khớp: thường hoá, bỏ dấu, '-'/'_' thành space ('nối-từ' ~ 'noi tu')."""
+    """Chuẩn hoá tên để so khớp: thường hoá, bỏ dấu, '-'/'_' thành space ('chat-chung' ~ 'chat chung')."""
     s = (s or "").strip().lstrip("@#").replace("-", " ").replace("_", " ").lower().replace("đ", "d")
     s = unicodedata.normalize("NFD", s)
     s = "".join(ch for ch in s if unicodedata.category(ch) != "Mn")
@@ -8411,10 +6280,90 @@ def _admin_find_role(guild, name):
     return None
 
 
+# AI trích lệnh đôi khi điền đại từ thay cho id: quy về đúng người thay vì đi tìm ai tên "self".
+ADMIN_SELF_WORDS = {
+    "self", "bot", "the bot", "zun", "zun bot", "bot zun", "m", "may", "ban than", "ban than m", "ban than may",
+    "chinh m", "chinh may", "chinh ban than m", "chinh ban than may", "yourself",
+}
+ADMIN_AUTHOR_WORDS = {
+    "t", "tao", "toi", "author", "sender", "nguoi ra lenh", "nguoi gui",
+    "boss", "chu server", "chu bot", "ban than t", "ban than tao", "chinh t", "chinh tao",
+}
+NICK_HISTORY_MAX = 5
+CHAT_PURGE_GAP_SECONDS = 15 * 60     # hai bên ngừng nhắn quá 15 phút coi như hết "đoạn vừa rồi"
+CHAT_PURGE_MAX_SECONDS = 3 * 3600    # không lùi quá 3 tiếng
+CHAT_PURGE_MAX_MESSAGES = 100
+_PURGE_SELF_RE = re.compile(r"(?:kể )?cả tin (?:này|nhắn này|t vừa|tao vừa|vừa nhắn)|luôn tin này")
+_PURGE_ALL_RE = re.compile(r"nãy giờ|nãy h\b|(?:hết|tất cả|toàn bộ)[^\n]{0,25}(?:test|thử) bot|đoạn (?:test|thử)|(?:t|tao|tôi) (?:với|và) (?:m|mày|bot|zun)")
+_PURGE_SINCE_RE = re.compile(r"từ\s+(?:lúc\s+)?(\d{1,2})\s*(?:h|g|giờ|:)\s*(\d{1,2})?\s*(sáng|trưa|chiều|tối|đêm)?", re.IGNORECASE)
+CHAT_PURGE_SINCE_MAX = 500           # xoá theo mốc giờ: tối đa 500 tin mỗi lần
+
+
+def purge_clock_ts(value, now=None, part=""):
+    """'06:55' / '6h55' (giờ Việt Nam) -> mốc thời gian ĐÃ QUA gần nhất. Không đọc được thì None."""
+    match = re.fullmatch(r"\s*(\d{1,2})\s*(?:h|g|giờ|:)?\s*(\d{1,2})?\s*", str(value or ""), re.IGNORECASE)
+    if not match:
+        return None
+    hour, minute = int(match.group(1)), int(match.group(2) or 0)
+    if hour > 23 or minute > 59:
+        return None
+    now = now or time.time()
+    part = (part or "").lower()
+    hours = [hour]
+    if hour <= 12 and not part:
+        hours.append((hour + 12) % 24)          # "6h55" nói lúc 19:00 là 18:55
+    elif hour < 12 and part in ("chiều", "tối"):
+        hours = [hour + 12]
+    elif hour == 12 and part == "đêm":
+        hours = [0]
+    today = _vn(now)
+    best = None
+    for h in hours:
+        for back in (0, 1):
+            ts = (today.replace(hour=h, minute=minute, second=0, microsecond=0) - datetime.timedelta(days=back)).timestamp()
+            if ts <= now and (best is None or ts > best):
+                best = ts
+    return best
+
+
+_reply_vanish = set()                # id tin ra lệnh đã bị xoá theo yêu cầu: câu báo của Zun tự biến mất sau vài giây
+_ADMIN_NAME_LEAD_RE = re.compile(r"^(?:thang|con|dua|ban|thk|tk|ong|ba|anh|chi|em|be|nguoi ten|ten)\s+")
+_NICK_RESTORE_WORD_RE = re.compile(r"cũ|ban đầu|lúc đầu|trước|gốc|hoàn tác|như xưa|\bundo\b", re.IGNORECASE)
+_NICK_NAMED_RE = re.compile(
+    r"(?:thành|sang)\s+[\"'“”‘’`]?([^\"'“”‘’`\n]{1,32}?)[\"'“”‘’`]?(?:\s+(?:đi|nha|nhé|nhe|nào|coi|xem))?\s*$", re.IGNORECASE
+)
+
+
+def remember_old_nick(guild_id, member_id, old):
+    """Ghi biệt danh trước khi Zun đổi để sau còn trả về đúng tên cũ (None = lúc đó chưa có biệt danh)."""
+    global _people_dirty
+    stack = nick_history.setdefault(f"{guild_id}:{member_id}", [])
+    stack.append(old or None)
+    del stack[:-NICK_HISTORY_MAX]
+    _people_dirty = True
+
+
+def take_old_nick(guild_id, member_id):
+    """Lấy tên trước lần đổi gần nhất. Trả (có_nhớ_không, tên)."""
+    global _people_dirty
+    stack = nick_history.get(f"{guild_id}:{member_id}") or []
+    if not stack:
+        return False, None
+    _people_dirty = True
+    return True, stack.pop()
+
+
 async def _admin_find_member(message, name):
     """Tìm người theo id/mention/tên (khớp đúng rồi mới khớp gần); không thấy trả None."""
     guild = message.guild
     name_n = _admin_norm(name)
+    me = guild.me
+    if me is not None and name_n and (
+        name_n in ADMIN_SELF_WORDS or name_n in {_admin_norm(me.display_name), _admin_norm(me.name)}
+    ):
+        return me
+    if name_n in ADMIN_AUTHOR_WORDS and hasattr(message.author, "edit"):
+        return message.author
     digits = re.sub(r"\D", "", name or "")
     if digits:
         member = guild.get_member(int(digits))
@@ -8448,6 +6397,9 @@ async def _admin_find_member(message, name):
             return found[0]
     except Exception:
         pass
+    bare = _ADMIN_NAME_LEAD_RE.sub("", name_n)
+    if bare and bare != name_n:
+        return await _admin_find_member(message, bare)  # "thằng An" -> "An"
     return None
 
 
@@ -8602,14 +6554,87 @@ async def _run_admin_action(message, action):
         await ch.edit(category=category, reason=reason)
         return f"✅ đã chuyển {ch.name} vào {category.name}"
     if a_type in {"delete_messages", "purge"}:
-        # Reply thẳng 1 tin + bảo xoá (không tham số) -> xoá đúng tin đó.
+        truthy = (True, "true", "True", 1)
+        said_text = (message.content or "").lower()
+        include_command = action.get("include_command") in truthy or bool(_PURGE_SELF_RE.search(said_text))
+        scope = str(action.get("scope") or "").strip().lower()
+        if not scope and not action.get("target") and not action.get("contains") and _PURGE_ALL_RE.search(said_text):
+            scope = "chat_with_bot"  # AI quên điền scope nhưng người ta nói rõ "xoá hết ... nãy giờ"
+        minutes = 0
+        try:
+            minutes = max(0, min(int(action.get("minutes") or 0), 24 * 60))
+        except (ValueError, TypeError):
+            pass
+        since_ts = purge_clock_ts(action.get("since"))
+        clock = _PURGE_SINCE_RE.search(said_text)
+        if since_ts is None and clock:
+            # AI quên điền since nhưng người ta nói rõ "từ 6h55": tự đọc mốc giờ.
+            since_ts = purge_clock_ts(f"{clock.group(1)}:{clock.group(2) or 0}", part=clock.group(3) or "")
         ref_msg = await _resolve_ref_message(message)
-        if (
-            isinstance(ref_msg, discord.Message)
-            and not action.get("target") and not action.get("contains")
-        ):
+        wide = bool(
+            scope or minutes or since_ts or action.get("count") or action.get("target")
+            or action.get("contains") or include_command
+        )
+        # Reply thẳng 1 tin + bảo xoá đúng tin đó (không đòi xoá nhiều) -> xoá đúng tin đó.
+        if isinstance(ref_msg, discord.Message) and (action.get("only_replied") in truthy or not wide):
             await ref_msg.delete()
             return "✅ đã xoá tin đó"
+        if since_ts is not None:
+            # "xoá tin từ 6h55 trở đi": mọi tin trong kênh từ mốc đó (của ai cũng xoá, trừ khi chỉ rõ người / chuỗi).
+            until_ts = purge_clock_ts(action.get("until"))
+            if until_ts is not None and until_ts < since_ts:
+                until_ts = None
+            only = None
+            if action.get("target"):
+                only = await _admin_find_member(message, action.get("target"))
+                if only is None:
+                    raise LookupError(f'không tìm thấy ai tên "{action.get("target")}"')
+            needle = str(action.get("contains") or "").lower()
+            def _since_check(m):
+                ts = m.created_at.timestamp()
+                if ts < since_ts or (until_ts is not None and ts > until_ts + 59):
+                    return False
+                if only is not None and m.author.id != only.id:
+                    return False
+                return not needle or needle in (m.content or "").lower()
+            purged = await message.channel.purge(
+                limit=CHAT_PURGE_SINCE_MAX, check=_since_check,
+                after=datetime.datetime.fromtimestamp(since_ts - 1, datetime.timezone.utc),
+            )
+            if any(m.id == message.id for m in purged):
+                _reply_vanish.add(message.id)
+            span = _vn(since_ts).strftime("%H:%M") + (f" tới {_vn(until_ts).strftime('%H:%M')}" if until_ts else " trở đi")
+            return f"✅ đã xoá {len(purged)} tin trong kênh từ {span}" + (f" của {plain_name(only.display_name)}" if only else "")
+        if scope in {"chat_with_bot", "conversation", "chat", "test"} or (include_command and not action.get("target")):
+            # Cả đoạn qua lại giữa người ra lệnh và Zun: lùi dần tới khi hai bên ngừng nhắn quá CHAT_PURGE_GAP.
+            pair = {message.author.id, bot.user.id if bot.user else 0}
+            oldest_ok = time.time() - (minutes * 60 if minutes else CHAT_PURGE_MAX_SECONDS)
+            ids, last_ts = set(), time.time()
+            async for old in message.channel.history(limit=400):
+                ts = old.created_at.timestamp()
+                if ts < oldest_ok:
+                    break
+                if old.author.id not in pair:
+                    continue
+                if not minutes and last_ts - ts > CHAT_PURGE_GAP_SECONDS:
+                    break
+                last_ts = ts
+                if old.id == message.id and not include_command:
+                    continue
+                ids.add(old.id)
+                if len(ids) >= CHAT_PURGE_MAX_MESSAGES:
+                    break
+            if not ids:
+                raise LookupError("không thấy tin nào của hai đứa mình vừa rồi để xoá")
+            purged = await message.channel.purge(limit=400, check=lambda m: m.id in ids)
+            if include_command:
+                _reply_vanish.add(message.id)
+            mine = sum(1 for m in purged if bot.user and m.author.id == bot.user.id)
+            return (
+                f"✅ đã xoá {len(purged)} tin của đoạn vừa nhắn qua lại ({len(purged) - mine} tin của "
+                f"{plain_name(message.author.display_name)}, {mine} tin của Zun)"
+                + (", kể cả tin ra lệnh" if include_command else "")
+            )
         member = None
         if action.get("target"):
             member = await _admin_find_member(message, action.get("target"))
@@ -8622,8 +6647,11 @@ async def _run_admin_action(message, action):
         except (ValueError, TypeError):
             pass
         state = {"left": count}
+        newest_ok = time.time() - minutes * 60 if minutes else 0
         def _purge_check(m):
-            if state["left"] <= 0 or m.id == message.id:
+            if state["left"] <= 0 or (m.id == message.id and not include_command):
+                return False
+            if newest_ok and m.created_at.timestamp() < newest_ok:
                 return False
             if member is not None and m.author.id != member.id:
                 return False
@@ -8632,6 +6660,8 @@ async def _run_admin_action(message, action):
             state["left"] -= 1
             return True
         purged = await message.channel.purge(limit=200, check=_purge_check)
+        if include_command:
+            _reply_vanish.add(message.id)
         return f"✅ đã xoá {len(purged)} tin nhắn"
     if a_type == "create_invite":
         fallback = message.channel.parent if isinstance(message.channel, discord.Thread) else message.channel
@@ -8676,10 +6706,38 @@ async def _run_admin_action(message, action):
         await member.move_to(vc, reason=reason)
         return f"✅ đã chuyển {member.display_name} sang {vc.name}"
     if a_type == "set_nickname":
+        if not str(target).strip():
+            target = "self"  # không nói đổi tên ai thì là tên của chính Zun
         member = await need_member()
-        nick = str(action.get("nickname") or "").strip() or None
+        who = "chính Zun" if bot.user and member.id == bot.user.id else plain_name(member.display_name)
+        old_nick, old_shown = member.nick, member.display_name
+        asked = str(action.get("nickname") or "").strip()
+        restore = action.get("restore") in (True, "true", "True", 1) and not asked
+        if restore and not _NICK_RESTORE_WORD_RE.search(message.content or ""):
+            # AI đánh dấu "trả tên cũ" nhưng người ta nói thẳng một cái tên ("đổi thành X"): lấy đúng X.
+            named = _NICK_NAMED_RE.search((message.content or "").strip())
+            if named:
+                asked, restore = named.group(1).strip(), False
+        if restore:
+            known, nick = take_old_nick(guild.id, member.id)
+            if not known:
+                raise LookupError(f"t không còn nhớ tên cũ của {who}, nói thẳng tên cần đổi đi")
+            await member.edit(nick=nick, reason=reason)
+            return f"✅ đã trả tên của {who} từ '{old_shown}' về như cũ là '{nick or member.name}'"
+        nick = asked[:32] or None
+        borrowed = False
+        quoted = nick and re.search(r"[\"'“”‘’`]\s*" + re.escape(nick) + r"\s*[\"'“”‘’`]", message.content or "")
+        if nick and not quoted and _admin_norm(nick) in {"t", "tao", "toi"}:
+            # "đổi tên m thành t": t là người ra lệnh, không phải chữ t.
+            nick = message.author.display_name[:32]
+            borrowed = True
         await member.edit(nick=nick, reason=reason)
-        return f"✅ đã đổi biệt danh thành {nick}" if nick else f"✅ đã xoá biệt danh của {member.display_name}"
+        if (old_nick or None) != nick:
+            remember_old_nick(guild.id, member.id, old_nick)
+        if nick:
+            tail = " (lấy đúng tên của người vừa bảo)" if borrowed or nick == message.author.display_name else ""
+            return f"✅ đã đổi tên của {who} từ '{old_shown}' thành '{nick}'{tail}"
+        return f"✅ đã xoá biệt danh của {who}, giờ hiện tên gốc '{member.name}'"
     if a_type in {"pin_message", "unpin_message"}:
         ref_msg = await _resolve_ref_message(message)
         if ref_msg is None:
@@ -8723,7 +6781,13 @@ async def parse_owner_admin_actions(message, prompt, ref=None):
     mention_lines = [
         f"- {m.display_name} (id {m.id})" for m in message.mentions if m.id != bot_id
     ]
-    context = f"Tin nhắn chủ server: {prompt}"
+    me = getattr(message.guild, "me", None)
+    context = (
+        f"Bot Zun: id {bot_id}, tên đang hiện trong server: {getattr(me, 'display_name', None) or 'Zun'}\n"
+        f"Người ra lệnh: id {message.author.id}, tên đang hiện: {message.author.display_name}\n"
+        f"Giờ Việt Nam lúc này: {_vn(time.time()).strftime('%H:%M')}\n"
+        f"Tin nhắn chủ server: {prompt}"
+    )
     if mention_lines:
         context += "\nNgười được tag trong tin nhắn:\n" + "\n".join(mention_lines)
     if ref is not None and ref.author.id != bot_id:
@@ -8739,6 +6803,11 @@ async def parse_owner_admin_actions(message, prompt, ref=None):
             f'{"Boss" if m["role"] == "user" else "Zun"}: {m["content"][:300]}' for m in recent
         )
         context += f"\nHội thoại ngay trước đó (mới nhất ở cuối):\n{convo}"
+    done_before = [text for _ts, text in list(admin_action_log.get(message.channel.id) or ())[-4:]]
+    if done_before:
+        context += "\nViệc quản trị Zun ĐÃ LÀM THẬT gần đây ở kênh này (mới nhất ở cuối):\n" + "\n".join(
+            f"- {text}" for text in done_before
+        )
     # Cho AI thấy tên THẬT trong server để trích đúng ("chat chung" -> kênh 'chung').
     guild = message.guild
     text_names = ", ".join(c.name for c in guild.text_channels[:40])
@@ -8800,11 +6869,21 @@ async def run_owner_admin_actions(message, prompt, actions):
     summary = "\n".join(results) or "không làm được gì"
     said = summary
     kinds = {str(action.get("type") or "").strip().lower() for action in actions}
-    if results and kinds <= MOD_PEOPLE_ACTIONS and all(item.startswith("✅") for item in results):
-        # Xử người (mute / ban / kick...) xong hết: nói như người đang chat, không đọc biên bản.
+    if results and all(item.startswith("✅") for item in results) and "http" not in summary:
+        # Làm xong hết: nói như người đang chat, không đọc biên bản. Riêng link mời thì phải đưa nguyên văn.
         done = "; ".join(item.replace("✅ đã ", "", 1).replace("✅", "").strip() for item in results)
-        said = await human_mod_line(message, prompt, done, summary)
-    await send_reply(message, said)
+        rule = None if kinds <= MOD_PEOPLE_ACTIONS else SAY_VOICE_RULE
+        said = await human_mod_line(message, prompt, done, summary, rule=rule)
+    if message.id in _reply_vanish:
+        # Người ta bảo dọn sạch kể cả tin ra lệnh: không reply vào tin đã xoá, báo 1 câu rồi tự dọn luôn.
+        _reply_vanish.discard(message.id)
+        log.info("Zun rep %s ở #%s (tự xoá sau 8s): %r", message.author, message.channel, said[:300])
+        try:
+            await message.channel.send(said[:2000], delete_after=8, allowed_mentions=discord.AllowedMentions.none())
+        except discord.HTTPException:
+            pass
+    else:
+        await send_reply(message, said)
     mem_key = (message.channel.id, message.author.id)
     memory[mem_key].append({"role": "user", "content": prompt[:2000]})
     memory[mem_key].append({"role": "assistant", "content": said[:2000]})
@@ -9071,34 +7150,6 @@ async def slash_trano(interaction: discord.Interaction, sotien: int = 0):
     )
 
 
-@bot.tree.command(
-    name="cactukotrongtudien",
-    description="Xuất các cụm nối từ ngoài từ điển (chỉ chủ bot)",
-)
-@app_commands.allowed_installs(guilds=True, users=True)
-@app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
-async def slash_unknown_word_phrases(interaction: discord.Interaction):
-    if not is_owner(interaction.user):
-        await interaction.response.send_message("lệnh này chỉ chủ bot dùng được", ephemeral=True)
-        return
-    if not unknown_word_phrases:
-        await interaction.response.send_message("chưa ghi nhận cụm nào ngoài từ điển", ephemeral=True)
-        return
-    report = build_unknown_word_report().encode("utf-8")
-    attachment = discord.File(
-        io.BytesIO(report),
-        filename="cac_tu_khong_trong_tu_dien.txt",
-    )
-    await interaction.response.send_message(
-        f"đã xuất {len(unknown_word_phrases)} cụm, copy file này gửi lại cho t; "
-        "log đã reset về 0 để gom dữ liệu mới",
-        file=attachment,
-        ephemeral=True,
-    )
-    unknown_word_phrases.clear()
-    save_unknown_word_phrases()
-
-
 def _flatten_dm_line(text):
     """Ép tin nhắn về 1 dòng để giữ đúng format bảng."""
     return re.sub(r"\s+", " ", (text or "").strip())
@@ -9259,7 +7310,6 @@ def build_help_text():
         "**Lệnh Zun:**\n"
         "`Zun tạo tài khoản` mở profile game\n"
         "`Zun profile` xem tiền/thắng thua\n"
-        "`Zun chơi nối từ` chơi nối từ đặt cược\n"
         "`/daily` hoặc `daily` điểm danh nhận tiền\n"
         "`/vay <số>` vay tiền, `/trano` trả nợ\n"
         "`mở máy` bật máy tính ảo Zun OS\n"
@@ -9368,8 +7418,6 @@ if not GEMINI_KEYS:
 
 log.info("AI: Gemini model %s, %s key trong xoay vòng", GEMINI_MODEL, len(GEMINI_KEYS))
 load_game_data()
-load_unknown_word_phrases()
 load_people_memory()
-# Từ điển lớn + từ đã học nạp lazy ở ván đầu (sau khi on_ready khôi phục learned từ DM).
 start_keepalive_server()
 bot.run(DISCORD_TOKEN)
