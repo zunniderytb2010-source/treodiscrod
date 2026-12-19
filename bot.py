@@ -4834,7 +4834,9 @@ def voice_recall(message, prompt, reply_to_bot=False):
         _voice_recent.pop(message.channel.id, None)
         return ""
     same_person = message.author.id == item["asker"]
-    if not (_VOICE_FOLLOW_RE.search(norm_vn(prompt)) or (same_person and reply_to_bot and age < 300)):
+    plain = norm_vn(prompt)
+    sum_up = same_person and age < 600 and RECAP_SUMMARY_RE.search(plain) and not RECAP_CHATTY_RE.search(plain)
+    if not (_VOICE_FOLLOW_RE.search(plain) or (same_person and reply_to_bot and age < 300) or sum_up):
         return ""
     return (
         f'[Tin thoại {item["where"]}, Zun đã nghe lúc nãy và còn nhớ, Zun nghe được nguyên văn]: "{item["text"]}"\n'
@@ -6193,6 +6195,132 @@ def load_game_data():
         save_game_data()
 
 
+# ---- KÝ ỨC NGẮN HẠN QUA LẦN DEPLOY ----
+# Những thứ chỉ nằm trong RAM (đang nói dở gì với ai, tin thoại vừa nghe, việc vừa làm trên server, vụ toà vừa phán) trước
+# đây deploy là mất sạch: bot bật lại như người mất trí nhớ. Giờ chúng được gói vào cùng tin backup trong DM (lúc sắp tắt và
+# mỗi lần backup định kỳ) rồi nạp lại khi bật lên. Cũ quá 3 tiếng thì bỏ.
+SESSION_BACKUP_FILENAME = "session_state_backup.json.gz"
+SESSION_KEEP_SECONDS = 3 * 3600
+SESSION_MAX_TALKS = 80
+_session_loaded_ok = False            # đã thử nạp lại -> mới được ghi đè file ký ức ngắn hạn trong backup
+_restore_expected = False             # bật khi chạy thật (không bật trong bài thử): có một lần khôi phục sau khi đăng nhập
+_restore_done = False
+
+
+def _session_backup_bytes():
+    now = time.time()
+    talks = []
+    for (channel_id, user_id), items in list(memory.items()):
+        times = user_reply_times.get((channel_id, user_id))
+        last = times[-1] if times else 0
+        lines = [m for m in list(items)[-24:] if isinstance(m, dict) and isinstance(m.get("content"), str)]
+        if lines and now - last < SESSION_KEEP_SECONDS:
+            talks.append((last, [channel_id, user_id, [{"role": m.get("role"), "content": m["content"][:2000]} for m in lines]]))
+    talks.sort(key=lambda item: item[0])
+    payload = {
+        "t": int(now),
+        "memory": [item for _last, item in talks[-SESSION_MAX_TALKS:]],
+        "recent": {str(cid): list(items) for cid, items in list(recent_channel_messages.items())[-60:] if items},
+        "voice": {str(cid): item for cid, item in _voice_recent.items() if now - item.get("t", 0) < VOICE_RECALL_SECONDS},
+        "voice_cache": {str(key): text for key, text in _voice_cache.items()},
+        "admin_log": {
+            str(cid): [[ts, text] for ts, text in items if now - ts < SESSION_KEEP_SECONDS]
+            for cid, items in admin_action_log.items() if items
+        },
+        "admin_thread": [[cid, uid, ts] for (cid, uid), ts in _admin_thread.items() if now - ts < ADMIN_THREAD_SECONDS],
+        "court": {
+            str(cid): [dict(case, ids=sorted(case["ids"])) for case in cases if now - case["t"] < COURT_CASE_KEEP]
+            for cid, cases in _court_cases.items() if cases
+        },
+    }
+    return gzip.compress(json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str).encode("utf-8"))
+
+
+def _apply_session_backup(raw_bytes):
+    """Nạp lại ký ức ngắn hạn; cái gì đã có từ lúc bot dậy thì xếp SAU phần cũ. Trả số cuộc trò chuyện nạp được."""
+    payload = json.loads(gzip.decompress(raw_bytes).decode("utf-8"))
+    if not isinstance(payload, dict):
+        raise ValueError("session root must be an object")
+    now = time.time()
+    if now - float(payload.get("t") or 0) > SESSION_KEEP_SECONDS:
+        return 0
+    restored = 0
+    for item in payload.get("memory") or []:
+        try:
+            key = (int(item[0]), int(item[1]))
+            old = [{"role": str(m["role"]), "content": str(m["content"])} for m in item[2] if m.get("role") in ("user", "assistant")]
+        except (TypeError, ValueError, KeyError, IndexError, AttributeError):
+            continue
+        current = list(memory[key])
+        memory[key].clear()
+        memory[key].extend(old + current)
+        user_reply_times[key].append(float(payload["t"]))
+        restored += 1
+    for cid, items in (payload.get("recent") or {}).items():
+        try:
+            box = recent_channel_messages[int(cid)]
+            old = [{"author": str(m["author"]), "content": str(m["content"])} for m in items]
+        except (TypeError, ValueError, KeyError):
+            continue
+        current = list(box)
+        box.clear()
+        box.extend(old + current)
+    for cid, item in (payload.get("voice") or {}).items():
+        try:
+            if now - float(item["t"]) < VOICE_RECALL_SECONDS and int(cid) not in _voice_recent:
+                _voice_recent[int(cid)] = {"t": float(item["t"]), "text": str(item["text"]), "where": str(item["where"]),
+                                           "asker": int(item["asker"])}
+        except (TypeError, ValueError, KeyError):
+            continue
+    for key, text in list((payload.get("voice_cache") or {}).items())[-40:]:
+        try:
+            _voice_cache.setdefault(int(key), str(text))
+        except (TypeError, ValueError):
+            continue
+    for cid, items in (payload.get("admin_log") or {}).items():
+        try:
+            box = admin_action_log[int(cid)]
+            old = [(float(ts), str(text)) for ts, text in items]
+        except (TypeError, ValueError):
+            continue
+        current = list(box)
+        box.clear()
+        box.extend(old + current)
+    for item in payload.get("admin_thread") or []:
+        try:
+            _admin_thread.setdefault((int(item[0]), int(item[1])), float(item[2]))
+        except (TypeError, ValueError, IndexError):
+            continue
+    for cid, cases in (payload.get("court") or {}).items():
+        for raw in cases if isinstance(cases, list) else ():
+            try:
+                case = {
+                    "t": float(raw["t"]), "ruled": float(raw.get("ruled") or raw["t"]), "c": int(raw["c"]),
+                    "ids": {int(x) for x in raw.get("ids") or []}, "end": float(raw["end"]),
+                    "parties": [(int(uid), str(name)) for uid, name in raw["parties"]],
+                    "authors": {int(uid): str(name) for uid, name in raw["authors"].items()},
+                    "lines": [str(x) for x in raw["lines"]], "said": [(int(uid or 0), str(text)) for uid, text in raw["said"]],
+                    "blame": {int(uid): int(pct) for uid, pct in raw["blame"].items()},
+                    "facts": [str(x) for x in raw.get("facts") or []], "verdict": str(raw["verdict"]),
+                    "asker": int(raw["asker"]), "retrials": int(raw.get("retrials") or 0),
+                }
+            except (TypeError, ValueError, KeyError, AttributeError):
+                continue
+            if now - case["t"] < COURT_CASE_KEEP and all(c["t"] != case["t"] for c in _court_cases[int(cid)]):
+                _court_cases[int(cid)].append(case)
+        if int(cid) in _court_cases:
+            _court_cases[int(cid)].sort(key=lambda c: c["t"])
+    return restored
+
+
+async def wait_for_restore(limit=45):
+    """Vừa bật lại sau deploy: chờ nạp xong ký ức rồi mới xử tin, không thì trả lời như người mất trí nhớ."""
+    waited = 0.0
+    while _restore_expected and not _restore_done and waited < limit:
+        await asyncio.sleep(0.5)
+        waited += 0.5
+
+
 _backup_message = None  # tin DM duy nhất chứa backup, edit tại chỗ cho đỡ spam
 
 
@@ -6209,7 +6337,9 @@ def _build_backup_files():
         ),
     ] if _people_loaded_ok else []) + ([
         discord.File(io.BytesIO(_server_log_backup_bytes()), filename=SERVER_LOG_BACKUP_FILENAME),
-    ] if _log_loaded_ok else [])
+    ] if _log_loaded_ok else []) + ([
+        discord.File(io.BytesIO(_session_backup_bytes()), filename=SESSION_BACKUP_FILENAME),
+    ] if _session_loaded_ok else [])
 
 
 async def _find_backup_message(dm):
@@ -6246,6 +6376,7 @@ async def send_game_backup():
                     if a.filename in LEGACY_WORD_BACKUP_FILENAMES
                     or (a.filename == PEOPLE_BACKUP_FILENAME and not _people_loaded_ok)
                     or (a.filename == SERVER_LOG_BACKUP_FILENAME and not _log_loaded_ok)
+                    or (a.filename == SESSION_BACKUP_FILENAME and not _session_loaded_ok)
                 ]
                 await _backup_message.edit(content=content, attachments=_build_backup_files() + keep)
                 _game_backup_dirty = False
@@ -6267,11 +6398,12 @@ async def game_backup_loop():
 
 async def restore_game_backup_from_dm():
     """Sau redeploy file local trống thì kéo backup từ tin DM về, tự động hết."""
-    global game_profiles, _backup_message, _people_loaded_ok, _log_loaded_ok
+    global game_profiles, _backup_message, _people_loaded_ok, _log_loaded_ok, _session_loaded_ok
     need_people = not _people_loaded_ok
     need_log = not _log_loaded_ok
     need_profiles = not game_profiles
-    if not need_profiles and not need_people and not need_log:
+    need_session = not _session_loaded_ok
+    if not need_profiles and not need_people and not need_log and not need_session:
         return
     try:
         owner = bot.get_user(OWNER_ID) or await bot.fetch_user(OWNER_ID)
@@ -6280,8 +6412,19 @@ async def restore_game_backup_from_dm():
         if message is None:
             _people_loaded_ok = True  # chưa từng có backup -> không có gì để mất
             _log_loaded_ok = True
+            _session_loaded_ok = True
             return
         _backup_message = message
+        if need_session:
+            session_att = next((a for a in message.attachments if a.filename == SESSION_BACKUP_FILENAME), None)
+            if session_att is not None:
+                try:
+                    talks = _apply_session_backup(await session_att.read())
+                    log.info("Đã nạp lại ký ức ngắn hạn: %s cuộc trò chuyện đang dở, %s tin thoại vừa nghe, %s vụ toà",
+                             talks, len(_voice_recent), sum(len(v) for v in _court_cases.values()))
+                except (ValueError, OSError, EOFError, json.JSONDecodeError, discord.HTTPException) as exc:
+                    log.warning("Ký ức ngắn hạn trong backup lỗi, bỏ qua: %s", exc)
+            _session_loaded_ok = True
         if need_log:
             log_att = next((a for a in message.attachments if a.filename == SERVER_LOG_BACKUP_FILENAME), None)
             if log_att is None:
@@ -9528,8 +9671,12 @@ async def on_ready():
         register_shutdown_handlers()
         # Render chạy chồng instance khi deploy: chờ instance cũ đẩy
         # bản backup cuối rồi mới khôi phục, không thì đọc phải dữ liệu cũ.
-        await asyncio.sleep(MAINTENANCE_RESTORE_DELAY_SECONDS)
-        await restore_game_backup_from_dm()
+        global _restore_done
+        try:
+            await asyncio.sleep(MAINTENANCE_RESTORE_DELAY_SECONDS)
+            await restore_game_backup_from_dm()
+        finally:
+            _restore_done = True
         try:
             named = learn_names_from_log()
             if named:
@@ -9554,6 +9701,9 @@ async def on_message(message):
         if not bot.user or message.author.id != bot.user.id:
             remember_channel_message(message.channel.id, message.author.display_name, message.content)
         return
+
+    if _restore_expected and not _restore_done:
+        await wait_for_restore()
 
     content = message.content or ""
     lowered = content.lower()
@@ -9971,6 +10121,12 @@ async def on_message(message):
     recap_request = (
         None if "nguyên văn]" in voice_note and "đã nghe lúc nãy" not in voice_note else parse_recap_request(prompt, message, ref)
     )
+    if recap_request and "đã nghe lúc nãy" in voice_note:
+        # Đang nói về tin thoại vừa nghe mà bảo trống không "tóm tắt đi": là tóm tắt tin thoại đó. Chỉ khi câu nhắc rõ tới
+        # chat / drama / server / nãy giờ thì mới là kể lại chuyện trong server.
+        recap_plain = norm_vn(prompt)
+        if not (DRAMA_RE.search(recap_plain) or RECAP_RE.search(recap_plain) or RECAP_CHATTY_RE.search(recap_plain)):
+            recap_request = None
     if recap_request:
         if not ai_available_for(message.author):
             return
@@ -12255,4 +12411,5 @@ log.info("AI: Gemini model %s, %s key trong xoay vòng", GEMINI_MODEL, len(GEMIN
 load_game_data()
 load_people_memory()
 start_keepalive_server()
+_restore_expected = True
 bot.run(DISCORD_TOKEN)
