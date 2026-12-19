@@ -1533,9 +1533,24 @@ def _log_find(gid, message_id, limit=800):
     return None
 
 
+def all_attachments(msg):
+    """Tệp của một tin, kể cả tệp nằm trong tin được CHUYỂN TIẾP (forward) vào tin đó."""
+    items = list(getattr(msg, "attachments", None) or [])
+    for snap in getattr(msg, "message_snapshots", None) or []:
+        items += list(getattr(snap, "attachments", None) or [])
+    return items
+
+
+def forwarded_text(msg):
+    """Chữ nằm trong tin được chuyển tiếp (tin chuyển tiếp thì content của chính nó rỗng)."""
+    return " ".join(
+        str(getattr(snap, "content", "") or "").strip() for snap in getattr(msg, "message_snapshots", None) or []
+    ).strip()
+
+
 def _attachment_note(message):
     counts = defaultdict(int)
-    for item in message.attachments:
+    for item in all_attachments(message):
         kind = (item.content_type or "").split("/")[0]
         if getattr(item, "is_voice_message", lambda: False)():
             counts["tin thoại"] += 1
@@ -1572,6 +1587,8 @@ async def _srvlog_on_message(message):
     if message.type not in _MSG_TYPES_TEXT:
         return
     text = re.sub(r"\s+", " ", message.clean_content or "").strip()
+    if not text and getattr(message, "message_snapshots", None):
+        text = re.sub(r"\s+", " ", "(chuyển tiếp) " + forwarded_text(message)).strip()
     if not text and message.embeds:
         embed = message.embeds[0]
         text = re.sub(r"\s+", " ", f"{embed.title or ''} {embed.description or ''}").strip()
@@ -3856,9 +3873,72 @@ AUDIO_MIME = {
     ".flac": "audio/flac", ".aac": "audio/aac", ".m4a": "audio/mp4",
 }
 VOICE_PROMPT = (
-    "Chép lại NGUYÊN VĂN lời nói trong đoạn âm thanh này (chủ yếu tiếng Việt, có thể lẫn tiếng Anh). Chỉ trả về lời chép, "
-    "không thêm nhận xét, không dịch. Không có lời nói (chỉ nhạc, tiếng động) thì mô tả ngắn trong ngoặc vuông, ví dụ [tiếng nhạc]. "
+    "Chép lại NGUYÊN VĂN lời nói trong đoạn âm thanh này, bằng đúng ngôn ngữ người ta nói (tiếng Việt, tiếng Anh hay tiếng khác; "
+    "tiếng Việt thì viết đủ dấu). Chỉ trả về lời chép, không thêm nhận xét, không dịch. Không có lời nói (chỉ nhạc, tiếng động) thì mô tả ngắn trong ngoặc vuông, ví dụ [tiếng nhạc]. "
     "Nghe không rõ thì trả về đúng [không nghe rõ]."
+)
+
+
+VOICE_LOOKBACK = 40                    # số tin gần nhất trong kênh Zun kéo lên tìm tin thoại
+_VOICE_WORD_RE = re.compile(r"\b(?:voice|tin thoai|ghi am|audio|doan am|am thanh|file am|thu am)\b")
+_VOICE_SAID_RE = re.compile(r"\b(?:noi (?:cai |nhung )?(?:gi|j)|noi j|dich|translate|chep lai|ghi lai loi)\b")
+_VOICE_POINT_RE = re.compile(r"\b(?:tren|kia|do|nay|vua|nay gio|truoc)\b")
+_HELP_ONLY = {"", "help", "help me", "help voi", "giup", "giup voi", "giup t", "giup toi", "giup minh", "cuu", "cuu voi", "cuu t",
+              "e", "oi", "alo", "bro", "zun", "zun oi"}
+
+
+def wants_voice_above(prompt):
+    """'nghe cái voice bên trên xem ông ấy nói gì', 'dịch tin thoại kia', 'nghe xem nó nói gì': bảo Zun nghe một tin thoại có sẵn."""
+    plain = norm_vn(prompt)
+    if not plain:
+        return False
+    heard_word = bool(re.search(r"\bnghe\b", plain))
+    if _VOICE_WORD_RE.search(plain):
+        return heard_word or bool(_VOICE_SAID_RE.search(plain))
+    return heard_word and bool(_VOICE_SAID_RE.search(plain))
+
+
+def earlier_voice_ask(message, prompt):
+    """Chỉ ping / kêu 'help me' ngay sau khi vừa nhắn nhờ nghe hay dịch: trả câu nhờ đó (trong 5 phút, cùng kênh), không thì ""."""
+    guild = message.guild
+    if guild is None:
+        return ""
+    bare = prompt or ""
+    if bare != BARE_PING_PROMPT:
+        for member in getattr(message, "mentions", ()):
+            for name in (getattr(member, "display_name", ""), getattr(member, "name", ""), getattr(member, "global_name", "")):
+                if name:
+                    bare = bare.replace("@" + name, " ")
+        if norm_vn(re.sub(r"<[@#][!&]?\d+>|@\S+", " ", bare)).replace("@", " ").strip() not in _HELP_ONLY:
+            return ""
+    cutoff = time.time() - 300
+    mine = [
+        e for e in server_log.get(guild.id, ())
+        if e.get("k") == "m" and e.get("c") == message.channel.id and e.get("u") == message.author.id
+        and e.get("m") != message.id and e["t"] >= cutoff and not e.get("d")
+    ][-4:]
+    for entry in reversed(mine):
+        if wants_voice_above(entry.get("x", "")):
+            return entry.get("x", "")[:200]
+    return ""
+
+
+async def find_voice_above(message):
+    """Tin thoại / tệp âm thanh gần nhất phía trên trong kênh (kể cả trong tin chuyển tiếp). Trả (tệp, tin chứa nó) hoặc (None, None)."""
+    try:
+        async for old in message.channel.history(limit=VOICE_LOOKBACK, before=message):
+            att = next((a for a in all_attachments(old) if audio_mime(a)), None)
+            if att is not None:
+                return att, old
+    except Exception as exc:
+        log.info("Không kéo lên tìm tin thoại được (%s)", type(exc).__name__)
+    return None, None
+
+
+VOICE_ANSWER_NOTE = (
+    "[Người ta hỏi trong đó nói gì / nhờ dịch thì trả lời ĐỦ Ý dựa trên lời nghe được ở trên: lời đó không phải tiếng Việt thì dịch "
+    "sang tiếng Việt cho trọn vẹn, tự nhiên (lượt này được dài hơn thường lệ, tới 5-6 câu); họ chỉ hỏi ý chính thì tóm gọn. "
+    "Không nói là không nghe được, không bảo người ta tự nghe.]"
 )
 
 
@@ -7818,7 +7898,8 @@ async def ai_chat(gid, key, prompt, extra_context="", user_name="", image_blocks
             "boss gỡ trò đó rồi, bằng giọng của Zun; KHÔNG giả vờ mở ván, không tự nối từ.]"
         )
     serious = code_mode or help_mode or factual or asked_task or bool(image_blocks) or bool(server_block) or bool(
-        extra_context and "[Nội dung file" in extra_context
+        extra_context and ("[Nội dung file" in extra_context or "Zun vừa nghe, nguyên văn]" in extra_context
+                           or "Zun nghe được nguyên văn]" in extra_context)
     )
     if not serious and not is_vip_chat and not is_respected:
         chat_rule += lazy_chat_rule(channel_id, gid)
@@ -8739,13 +8820,13 @@ async def on_message(message):
             await send_reply(message, f"thinking hiện {state}")
         return
 
-    image_attachments = list(message.attachments)
+    image_attachments = all_attachments(message)
     if ref:
-        image_attachments += list(ref.attachments)
+        image_attachments += all_attachments(ref)
     image_blocks, image_warning = await read_image_blocks(image_attachments)
     voice_note = ""
-    own_voice = next((a for a in message.attachments if audio_mime(a)), None)
-    ref_voice = None if own_voice else next((a for a in (ref.attachments if ref else ()) if audio_mime(a)), None)
+    own_voice = next((a for a in all_attachments(message) if audio_mime(a)), None)
+    ref_voice = None if own_voice else next((a for a in (all_attachments(ref) if ref else ()) if audio_mime(a)), None)
     if own_voice or ref_voice:
         heard, why = await hear_voice(own_voice or ref_voice)
         if own_voice and heard:
@@ -8760,10 +8841,33 @@ async def on_message(message):
                           "bảo gõ chữ hoặc gửi lại; không đoán nội dung.]")
         elif heard:
             ref_name = "Zun" if bot.user and ref.author.id == bot.user.id else speak_name(ref.author)
-            voice_note = f'[Tin thoại đang được reply, của {ref_name}, Zun nghe được nguyên văn]: "{heard}"'
+            voice_note = f'[Tin thoại đang được reply, của {ref_name}, Zun nghe được nguyên văn]: "{heard}"\n' + VOICE_ANSWER_NOTE
         else:
             voice_note = f"[Tin đang được reply là tin thoại mà Zun KHÔNG nghe được: {why}. Nói thật, không đoán nội dung.]"
         plain_prompt = normalize_chat_text(prompt)
+    elif message.guild is not None:
+        # Tin thoại nằm ở một tin phía trên ("nghe cái voice bên trên xem ông ấy nói gì"), hoặc vừa nhờ nghe xong rồi mới ping Zun.
+        asked_before = "" if wants_voice_above(prompt) else earlier_voice_ask(message, prompt)
+        if wants_voice_above(prompt) or asked_before:
+            att, old = await find_voice_above(message)
+            if att is not None:
+                heard, why = await hear_voice(att)
+                sender = "Zun" if bot.user and old.author.id == bot.user.id else speak_name(old.author)
+                where = f"{sender} gửi lúc {_hm(old.created_at.timestamp())}"
+                if heard:
+                    voice_note = f'[Tin thoại ở phía trên trong kênh ({where}), Zun vừa nghe, nguyên văn]: "{heard}"\n' + VOICE_ANSWER_NOTE
+                else:
+                    voice_note = f"[Phía trên có tin thoại ({where}) mà Zun KHÔNG nghe được: {why}. Nói thật, không đoán nội dung.]"
+                if asked_before:
+                    prompt = asked_before
+                    plain_prompt = normalize_chat_text(prompt)
+                    voice_note = ("[Câu trên là câu người này nhắn ngay trước rồi mới gọi Zun, tức là đang nhờ Zun việc đó; trả lời cho "
+                                  "chính họ, không phải cho người khác họ ping kèm.]\n" + voice_note)
+            elif asked_before or (_VOICE_WORD_RE.search(norm_vn(prompt)) and _VOICE_POINT_RE.search(norm_vn(prompt))):
+                voice_note = (
+                    f"[Người này bảo nghe tin thoại ở trên, nhưng Zun kéo lên {VOICE_LOOKBACK} tin gần nhất của kênh không thấy tin "
+                    "thoại / tệp âm thanh nào. Nói thật vậy và bảo họ reply thẳng vào tin thoại đó rồi gọi Zun.]"
+                )
     if not prompt and image_blocks:
         prompt = "phân tích và nhận xét ảnh này tự nhiên, nêu vật thể chính và chi tiết đáng chú ý"
         plain_prompt = normalize_chat_text(prompt)
@@ -8831,7 +8935,8 @@ async def on_message(message):
             return
 
     # Hỏi "vừa có drama gì", "nãy có chuyện gì": lọc sổ ghi rồi tóm tắt (tối đa 1 lượt AI, yên ắng thì 0).
-    recap_request = parse_recap_request(prompt, message, ref)
+    # Đã nghe được tin thoại thì "ông này nói gì thế" là hỏi về tin thoại đó, không phải hỏi chuyện server nãy giờ.
+    recap_request = None if "nguyên văn]" in voice_note else parse_recap_request(prompt, message, ref)
     if recap_request:
         if not ai_available_for(message.author):
             return
@@ -10888,7 +10993,7 @@ def build_help_text():
         "Ping Zun kèm ảnh hoặc reply ảnh để Zun nhìn và nhận xét\n"
         "`@Zun 8h tối nhắc t học bài`, `10 phút nữa nhắc t tắt bếp` hẹn nhắc; `huỷ nhắc`, `đang hẹn nhắc gì` để bỏ / xem\n"
         "`@Zun tìm tin nhắn có chữ pizza`, `tìm tin nhắn @ai nói về game` lục tin cũ kèm link\n"
-        "Reply Zun bằng tin thoại, hoặc reply 1 tin thoại rồi ping Zun, là Zun nghe\n"
+        "Reply Zun bằng tin thoại, hoặc reply 1 tin thoại rồi ping Zun, là Zun nghe; bảo \"nghe cái voice bên trên rồi dịch\" cũng được\n"
         "`@Zun vẽ con mèo đội mũ` vẽ ảnh (mỗi lần cách nhau gần 1 phút)\n"
         "`/quy` xem Zun quý m cỡ nào\n"
         "`@Zun ai tắt mic t thì mở lại` dặn trước, Zun tự làm mỗi khi chuyện đó xảy ra (người được ra lệnh mới dặn được)\n"
