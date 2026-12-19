@@ -13,6 +13,7 @@ import re
 import signal
 import threading
 import time
+import types
 import unicodedata
 from collections import defaultdict, deque
 
@@ -729,7 +730,7 @@ call / self: cách Zun nên GỌI người này và cách Zun TỰ XƯNG với r
 - Họ YÊU CẦU RÕ ("gọi t là chị", "xưng em đi", "đừng gọi t là m", "đừng xưng t với tao") -> làm đúng yêu cầu và đặt "explicit": true. Họ chỉ nói không thích bị gọi "m/mày" mà không bảo gọi là gì -> call là "bạn", self là "tui", "explicit": true. Họ bảo quay lại bình thường ("cứ gọi t là m đi") -> call "", self "", "explicit": true.
 - Họ dùng NHẤT QUÁN một cặp xưng hô khác t-m khi nói với Zun -> Zun đáp lại cho hợp vai: họ xưng "anh" gọi Zun "em/chú" -> call "anh", self "em"; họ xưng "chị" -> call "chị", self "em"; họ xưng "em/e" gọi Zun "anh" -> call "em", self "anh"; họ xưng "tui/tôi/tớ/mình" gọi Zun "ông/bà/bạn/cậu" -> self "tui", call "bà" nếu tên hay cách nói cho thấy họ là nữ, "ông" nếu là nam, không đoán được thì "bạn".
 - Họ xưng t/tao gọi m/mày, hoặc không rõ -> giữ nguyên giá trị cũ (chưa có thì để chuỗi rỗng "", nghĩa là mặc định t-m).
-call và self mỗi cái tối đa 3 từ.
+call và self mỗi cái tối đa 3 từ. call / self là ĐẠI TỪ xưng hô (m, bạn, anh, chị, ông, bà...) hoặc tên của CHÍNH người này; tuyệt đối không ghi tên của người khác, và chữ nằm trong tên hiển thị chưa chắc là tên của họ.
 explicit: true CHỈ KHI trong đoạn chat mới người này yêu cầu rõ về xưng hô như trên; còn lại false."""
 
 people_memory = {}                       # user id (str) -> record trí nhớ
@@ -1026,6 +1027,9 @@ def set_real_name(user, name, by=""):
     if record.get("real") == name:
         return False
     record["real"] = name
+    if call_is_other_name(user.id, record.get("call")):
+        record["call"] = ""
+        record["locked"] = False
     _people_dirty = True
     log.info("Nhớ tên thật: %s = %s%s", plain_name(getattr(user, "display_name", "")), name, f" (do {by} nói)" if by else "")
     return True
@@ -1066,6 +1070,47 @@ def learn_names_from_message(message, raw):
             return
 
 
+def call_is_other_name(user_id, call):
+    """'call' lưu trong trí nhớ lỡ là TÊN của người khác (model gọi Huy là 'vy' rồi tự ghi lại) thì không dùng."""
+    words = norm_vn(call or "").split()
+    if not words:
+        return False
+    taken = {norm_vn(info[0]) for rid, info in RESPECTED.items() if rid != user_id} | {"zun"}
+    return any(word in taken for word in words)
+
+
+def learn_names_from_log():
+    """Sau khi khôi phục sổ ghi: ai từng nói tên thật với Zun (ping / reply Zun) thì nhớ luôn, khỏi bắt nói lại. 0 token."""
+    learned = 0
+    for gid, entries in list(server_log.items()):
+        guild = bot.get_guild(gid)
+        me_names = {"zun"}
+        if guild is not None and guild.me is not None:
+            me_names.add(plain_name(guild.me.display_name).lower())
+        found = {}
+        for entry in list(entries):
+            uid = entry.get("u")
+            if entry.get("k") != "m" or entry.get("b") or not uid or uid in PROTECTED_IDS or uid in SHUNNED_IDS:
+                continue
+            text = entry.get("e") or entry.get("x") or ""
+            low = text.lower()
+            if (entry.get("r") or "").lower() not in me_names and not any(f"@{name}" in low for name in me_names):
+                continue
+            clean = re.sub(r"\s+", " ", re.sub(r"@\S+", " ", text)).strip()
+            for pattern in SELF_NAME_RES:
+                match = pattern.search(clean)
+                name = pick_person_name(match.group(1), uid) if match else ""
+                if name:
+                    found[uid] = (name, entry.get("n"))
+                    break
+        for uid, (name, shown) in found.items():
+            record = get_person(uid, create=False) or get_person(uid, shown)
+            if not record.get("real"):
+                user = types.SimpleNamespace(id=uid, display_name=record["name"])
+                learned += bool(set_real_name(user, name, by="sổ ghi"))
+    return learned
+
+
 def nickname_clash(user_id, record):
     """Tên người Zun tôn trọng nằm trong BIỆT DANH của người khác ('Xin Lũi Cj Vy Cte' không phải Vy)."""
     words = norm_vn(record.get("name") or "").split()
@@ -1073,15 +1118,14 @@ def nickname_clash(user_id, record):
 
 
 def fix_name_mixup(user_id, prompt, answer):
-    """Lưới an toàn: đã biết tên thật mà model vẫn gọi người này bằng tên người khác nằm trong biệt danh thì sửa lại."""
+    """Lưới an toàn: đã biết tên thật mà model vẫn gọi người này bằng tên Vy / Hiếu (thói cũ) thì sửa lại."""
     record = get_person(user_id, create=False)
     if not record or not record.get("real") or not answer or "```" in answer:
         return answer
     said = norm_vn(prompt or "").split()
-    for rid, rname in nickname_clash(user_id, record):
-        if norm_vn(rname) in said:
+    for rid, (rname, call) in RESPECTED.items():
+        if rid == user_id or norm_vn(rname) in said:
             continue          # đang nói về chính người kia thì để yên
-        call = RESPECTED[rid][1]
         answer = re.sub(
             rf"(?<!{re.escape(call)} )(?<!\w){re.escape(rname)}(?!\w)", record["real"].lower(), answer, flags=re.IGNORECASE
         )
@@ -1233,6 +1277,8 @@ def addressing_rule(user_id):
         return ""
     zun_self = record["self"] or "t"
     call = record["call"] or "m"
+    if call_is_other_name(user_id, call):
+        call = "m" if zun_self in ("t", "tao") else "bạn"      # lỡ ghi tên người khác làm cách gọi: không dùng
     return (
         f"XƯNG HÔ RIÊNG VỚI {record['name']} (ưu tiên hơn mặc định t-m và hơn các ví dụ mẫu): "
         f"Zun tự xưng \"{zun_self}\", gọi người này là \"{call}\". Giữ đúng cặp này trong cả câu, "
@@ -1322,7 +1368,9 @@ async def _update_person_memory(uid, transcript):
         messages = [
             {"role": "system", "content": MEMORY_SYSTEM_PROMPT},
             {"role": "user", "content": (
-                f"Người này tên hiển thị: {record['name']}\n\n[Ghi nhớ cũ]\n{old}\n\n[Đoạn chat mới]\n{chat_lines}"
+                f"Người này tên hiển thị: {record['name']}"
+                + (f" (tên thật: {record['real']}; biệt danh chỉ là câu đùa, không phải tên)" if record.get("real") else "")
+                + f"\n\n[Ghi nhớ cũ]\n{old}\n\n[Đoạn chat mới]\n{chat_lines}"
             )},
         ]
         raw = await _claude(messages, max_tokens=900, temperature=0.2)
@@ -1356,7 +1404,10 @@ async def _update_person_memory(uid, transcript):
             for field in ("call", "self"):
                 value = data.get(field)
                 if isinstance(value, str) and len(value.split()) <= 3:
-                    record[field] = _clean_short(value, 20).lower()
+                    value = _clean_short(value, 20).lower()
+                    if field == "call" and call_is_other_name(int(uid), value):
+                        value = ""                   # tên người khác (Vy, Hiếu...) không phải cách gọi người này
+                    record[field] = value
             if explicit:
                 record["locked"] = bool(record["call"] or record["self"])
         _people_dirty = True
@@ -5938,6 +5989,12 @@ async def on_ready():
         # bản backup cuối rồi mới khôi phục, không thì đọc phải dữ liệu cũ.
         await asyncio.sleep(MAINTENANCE_RESTORE_DELAY_SECONDS)
         await restore_game_backup_from_dm()
+        try:
+            named = learn_names_from_log()
+            if named:
+                log.info("Đọc sổ ghi: nhớ thêm tên thật của %s người", named)
+        except Exception as exc:
+            log.warning("Đọc tên thật từ sổ ghi lỗi (%s)", type(exc).__name__)
         asyncio.create_task(game_backup_loop())
         asyncio.create_task(people_save_loop())
         asyncio.create_task(server_learn_loop())
