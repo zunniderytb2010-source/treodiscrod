@@ -94,6 +94,8 @@ ZAI_MODEL = (os.getenv("ZAI_MODEL") or "glm-5.2").strip() or "glm-5.2"
 # (hiếm lượt nhưng cần chuẩn, mute nhầm người là toang). Không set thì cả 2 dùng ZAI_MODEL.
 ZAI_CHAT_MODEL = (os.getenv("ZAI_CHAT_MODEL") or "").strip() or ZAI_MODEL
 ZAI_ADMIN_MODEL = (os.getenv("ZAI_ADMIN_MODEL") or "").strip() or ZAI_MODEL
+# GLM có lúc treo cả phút (boss chờ 60s mới được rep): quá 30s là bỏ, rơi về Gemini.
+ZAI_TIMEOUT = float(os.getenv("ZAI_TIMEOUT", "30"))
 # Tin có ẢNH thì model text không đọc được -> tự chuyển qua model vision này.
 # z.ai: glm-5v-turbo ($1.2/$4), glm-4.6v ($0.3/$0.9), glm-4.6v-flash (free).
 ZAI_VISION_MODEL = (os.getenv("ZAI_VISION_MODEL") or "glm-5v-turbo").strip() or "glm-5v-turbo"
@@ -5122,7 +5124,7 @@ async def _zai(messages, max_tokens=CHAT_MAX_TOKENS, temperature=0.85, model=Non
         "temperature": temperature,
     }
     headers = {"Authorization": f"Bearer {ZAI_API_KEY}"}
-    timeout = aiohttp.ClientTimeout(total=GEMINI_TIMEOUT)
+    timeout = aiohttp.ClientTimeout(total=ZAI_TIMEOUT)
     async with aiohttp.ClientSession(timeout=timeout) as session:
         async with session.post(ZAI_API_URL, json=body, headers=headers) as resp:
             resp.raise_for_status()
@@ -6514,7 +6516,7 @@ ADMIN_INTENT_PROMPT = (
     '- delete_role: xoá role. Tham số: name.\n'
     '- create_channel: tạo kênh/tab mới. Tham số: name, kind ("text"|"voice"|"category"), category (tuỳ chọn).\n'
     '- delete_channel: xoá kênh/tab. Tham số: name.\n'
-    '- rename_channel: đổi tên kênh. Tham số: name, new_name.\n'
+    '- rename_channel: đổi tên kênh (text, voice hay danh mục). Tham số: name (bỏ trống = kênh đang nhắn), new_name.\n'
     '- move_channel: chuyển kênh vào danh mục. Tham số: name, category.\n'
     '- slowmode: đặt chế độ chậm. Tham số: channel (bỏ trống = kênh hiện tại), seconds.\n'
     '- create_invite: tạo link mời vào server ("đưa link sv", "cho xin invite"). Tham số: '
@@ -6546,6 +6548,9 @@ ADMIN_INTENT_PROMPT = (
     'Tên mới mà là đại từ thì lấy TÊN ĐANG HIỆN của người đó chứ không lấy chữ cái: "đổi tên m thành t" = đặt biệt danh '
     'của bot bằng đúng tên đang hiện của người ra lệnh; "đổi tên t giống thằng A" = lấy tên đang hiện của A. Chỉ lấy '
     'nguyên chữ đó làm tên khi họ để nó trong ngoặc kép.\n'
+    '"kênh này", "chat này", "voice này", "chat voice này", "phòng này", "ở đây" = KÊNH ĐANG NHẮN ghi trong ngữ cảnh: '
+    'điền đúng tên kênh đó vào name / channel. Tên mới của kênh hay role mà là "tên t", "tên tôi", "tên tao" thì điền '
+    'đúng TÊN ĐANG HIỆN của người ra lệnh.\n'
     'Câu nối tiếp thiếu chủ ngữ ("đổi thành X", "thôi lấy tên Y") ngay sau khi vừa bàn / vừa đổi tên ai thì vẫn là '
     'set_nickname cho đúng người đó.\n'
     'CHỈ trả về đúng một JSON object: {"actions": [{...}, ...], "to_bot": true|false}.\n'
@@ -6628,6 +6633,38 @@ def _admin_find_channel(guild, name, kinds=None):
         return found
     stripped = " ".join(w for w in name_n.split() if w not in _ADMIN_NOISE_WORDS)
     return lookup(stripped)
+
+
+# "kênh này / chat voice này / ở đây": kênh đang nhắn, khỏi phải gọi tên.
+ADMIN_HERE_WORDS = {
+    "nay", "day", "o day", "here", "this", "current", "hien tai", "kenh nay", "chat nay", "voice nay", "phong nay",
+    "tab nay", "room nay", "channel nay", "kenh hien tai", "chat voice nay", "kenh voice nay", "kenh chat nay",
+    "this channel", "current channel",
+}
+_HERE_CHANNEL_RE = re.compile(
+    r"(?i)(?<!\w)(?:kênh|kenh|chat|voice|phòng|phong|tab|room|channel|luồng|thread)\s+(?:voice\s+|chat\s+)?(?:này|nay|đây)(?!\w)"
+)
+# Tên mới mà là "tên tôi" thì lấy tên đang hiện của người ra lệnh.
+ADMIN_AUTHOR_NAME_WORDS = {
+    "t", "tao", "toi", "tui", "ten t", "ten tao", "ten toi", "ten tui", "ten minh", "ten cua t", "ten cua tao",
+    "ten cua toi", "ten cua tui", "ten boss",
+}
+
+
+def _admin_channel_or_here(message, name):
+    """Kênh theo tên; không nói tên hoặc nói 'kênh này' thì là kênh đang nhắn."""
+    here = message.channel
+    name_n = _admin_norm(name)
+    if not name_n or name_n in ADMIN_HERE_WORDS:
+        return here
+    found = _admin_find_channel(message.guild, name)
+    if _HERE_CHANNEL_RE.search(message.content or ""):
+        # Họ chỉ thẳng "kênh này": AI có điền nhầm tên kênh khác thì vẫn lấy kênh đang nhắn,
+        # trừ khi tên kênh kia được nói rõ trong câu.
+        said = _admin_norm(message.content)
+        if found is None or found.id == here.id or _admin_norm(found.name) not in said:
+            return here
+    return found
 
 
 def _admin_find_role(guild, name):
@@ -6926,14 +6963,20 @@ async def _run_admin_action(message, action):
         await ch.delete(reason=reason)
         return f"✅ đã xoá kênh {ch.name}"
     if a_type == "rename_channel":
-        ch = _admin_find_channel(guild, action.get("name"))
+        ch = _admin_channel_or_here(message, action.get("name"))
         if ch is None:
             raise LookupError(f'không có kênh tên "{action.get("name")}"')
         new_name = str(action.get("new_name") or "").strip()
+        quoted = new_name and re.search(r"[\"'“”‘’`]\s*" + re.escape(new_name) + r"\s*[\"'“”‘’`]", message.content or "")
+        if new_name and not quoted and _admin_norm(new_name) in ADMIN_AUTHOR_NAME_WORDS:
+            # "đổi tên kênh này thành tên tôi": lấy tên đang hiện của người ra lệnh, không lấy chữ "tên tôi".
+            new_name = message.author.display_name
+        new_name = new_name[:100]
         if not new_name:
             raise LookupError("thiếu tên mới")
+        old_name = ch.name
         await ch.edit(name=new_name, reason=reason)
-        return f"✅ đã đổi tên kênh thành {new_name}"
+        return f"✅ đã đổi tên kênh '{old_name}' thành '{new_name}'"
     if a_type == "move_channel":
         ch = _admin_find_channel(guild, action.get("name"))
         category = _admin_find_channel(guild, action.get("category"), kinds=discord.CategoryChannel)
@@ -7173,6 +7216,17 @@ async def _run_admin_action(message, action):
     raise LookupError(f'không hiểu hành động "{a_type}"')
 
 
+ADMIN_PARSE_TIMEOUT = 25
+
+
+def _admin_channel_kind(channel):
+    if isinstance(channel, (discord.VoiceChannel, discord.StageChannel)):
+        return "kênh voice"
+    if isinstance(channel, discord.Thread):
+        return "luồng"
+    return "kênh text"
+
+
 async def parse_owner_admin_actions(message, prompt, ref=None, pending=None):
     """AI đọc tin chủ bot (kèm hội thoại gần đây) -> (actions, to_bot).
 
@@ -7187,6 +7241,7 @@ async def parse_owner_admin_actions(message, prompt, ref=None, pending=None):
         f"Bot Zun: id {bot_id}, tên đang hiện trong server: {getattr(me, 'display_name', None) or 'Zun'}\n"
         f"Người ra lệnh: id {message.author.id}, tên đang hiện: {message.author.display_name}\n"
         f"Giờ Việt Nam lúc này: {_vn(time.time()).strftime('%H:%M')}\n"
+        f"Kênh đang nhắn: \"{getattr(message.channel, 'name', '') or ''}\" ({_admin_channel_kind(message.channel)})\n"
         f"Tin nhắn chủ server: {prompt}"
     )
     if pending:
@@ -7230,17 +7285,32 @@ async def parse_owner_admin_actions(message, prompt, ref=None, pending=None):
         "\nKhi điền name/channel/category/role trong actions, PHẢI dùng đúng tên có thật ở danh sách trên "
         "(chọn cái khớp ý chủ server nhất); tên mới đặt (new_name, create) thì lấy theo lời chủ server."
     )
-    raw = await _claude(
-        [
-            {"role": "system", "content": ADMIN_INTENT_PROMPT},
-            {"role": "user", "content": context},
-        ],
-        max_tokens=700,
-        temperature=0,
-        owner=True,
-        zai_model=ZAI_ADMIN_MODEL,
-    )
+    async def ask(owner):
+        return await _claude(
+            [
+                {"role": "system", "content": ADMIN_INTENT_PROMPT},
+                {"role": "user", "content": context},
+            ],
+            max_tokens=700,
+            temperature=0,
+            owner=owner,
+            zai_model=ZAI_ADMIN_MODEL,
+        )
+
+    raw = ""
+    try:
+        raw = await asyncio.wait_for(ask(True), timeout=ADMIN_PARSE_TIMEOUT)
+    except asyncio.TimeoutError:
+        log.warning("Admin parse: quá %ss chưa xong, hỏi lại bằng Gemini", ADMIN_PARSE_TIMEOUT)
     data = _extract_json_object(raw)
+    if not isinstance(data, dict) and gemini_keys_available():
+        # GLM chậm / trả cụt (từng ra mỗi dấu ```): hỏi lại Gemini một lần chứ không bỏ lệnh của người ta.
+        log.info("Admin parse: không ra JSON (raw=%r), hỏi lại bằng Gemini", (raw or "")[:120])
+        try:
+            raw = await ask(False)
+            data = _extract_json_object(raw)
+        except Exception as exc:
+            log.warning("Admin parse lần 2 lỗi (%s)", type(exc).__name__)
     if not isinstance(data, dict):
         log.info("Admin parse: không ra JSON (raw=%r)", (raw or "")[:120])
         return [], True
