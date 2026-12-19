@@ -4150,8 +4150,9 @@ RELAY_GAP_SECONDS = 45                     # mỗi người chỉ bị ping ki�
 _relay_last = {}
 _RELAY_RE = re.compile(
     r"^((?:(?:e|ei|oi|zun|m|may|ban|ra|vao|qua|len|lai|hay|thu|nho|di|(?:thay|giup|ho|gium)(?: (?:t|tao|toi|minh|tui))?)\s+)*)"
-    r"(chao|chuc|cam on|xin loi|hoi tham|khen|an ui|dong vien|tam biet|bye|say hi)\b\s*(.*)$"
+    r"(chao|chuc|cam on|xin loi|hoi tham|khen|an ui|dong vien|tam biet|bye|say hi|hoi|nho|xin|bao|keu|nhac|noi voi)\b\s*(.*)$"
 )
+_RELAY_ASK = {"hoi", "nho", "xin", "bao", "keu", "nhac", "noi voi"}      # hỏi / nhờ / bảo ai đó: tên người đứng ngay sau
 _RELAY_FILL = set("di kia nao cai nhe nha voi gium dum ho giup 1 mot cau phat coi xem ne luon chut ti cho phat tieng loi".split())
 _RELAY_SELF = set("t tao toi minh tui to m may zun bot ca moi ae all server tat anh em nhau".split()) - {"anh", "em"}
 _RELAY_GROUP = {"ca", "moi", "ae", "all", "server", "tat", "het"}
@@ -4179,6 +4180,7 @@ def relay_target(message, prompt, ref=None):
         return None
     lead, words = found.group(1) or "", (found.group(3) or "").replace("@", " ").split()
     author, bot_id = message.author, (bot.user.id if bot.user else 0)
+    asking = found.group(2) in _RELAY_ASK
 
     def usable(user):
         return (user is not None and not getattr(user, "bot", False) and user.id not in (author.id, bot_id)
@@ -4192,20 +4194,28 @@ def relay_target(message, prompt, ref=None):
     core = [w for w in words if w not in _RELAY_FILL]
     if core and (core[0] in _RELAY_SELF or core[0] in _RELAY_GROUP):
         return None                                   # "chào t đi", "chào cả nhà": không phải nhờ nói với một người khác
+    short_ok = set()
+    if asking:
+        # "hỏi bà vy ấy", "nhờ hiếu gỡ đi": chỉ xét tên đứng NGAY SAU động từ, phần sau là nội dung cần hỏi.
+        core = core[:3] if core and core[0] in _RELAY_HON else core[:1]
+        core = core[:2] + [w for w in core[2:] if w in _RELAY_DEMO]
+        short_ok = {tok for uid in RESPECTED for tok in re.findall(r"[a-z]+", _admin_norm(RESPECTED[uid][0]))}
     named = [w for w in core if w not in _RELAY_HON and w not in _RELAY_DEMO]
     ordered = bool(_RELAY_IMPER.search(lead)) or bool(set(words) & {"di", "kia", "nao", "cai", "gium", "dum"})
     ref_user = ref.author if ref is not None and usable(getattr(ref, "author", None)) else None
     if ref_user is not None:
         if named and set(named) & _name_tokens(ref_user):
             return ref_user                           # reply tin của Long rồi "ra chào anh long"
-        if not named and (set(core) & _RELAY_DEMO or ordered):
+        # Với hỏi / nhờ / bảo thì phải chỉ rõ một NGƯỜI ("hỏi nó đi", "nhờ bà ấy"); "xin cái này", "hỏi đi" là nói với Zun.
+        person_ref = bool(core) and (core[0] in {"no", "han"} or (len(core) >= 2 and core[0] in _RELAY_HON and core[1] in _RELAY_DEMO))
+        if not named and (set(core) & _RELAY_DEMO or ordered) and (not asking or person_ref):
             return ref_user                           # "chào anh ấy đi", "ra chào đi"
     if not named:
         return None
     wanted = set()
     for index, word in enumerate(core):
         if word in named and len(word) >= 2 and (len(named) == 1 or (index and core[index - 1] in _RELAY_HON)):
-            if len(word) >= 3 or (index and core[index - 1] in _RELAY_HON):
+            if len(word) >= 3 or (index and core[index - 1] in _RELAY_HON) or word in short_ok:
                 wanted.add(word)
     if not wanted:
         return None
@@ -4213,8 +4223,10 @@ def relay_target(message, prompt, ref=None):
     return hits[0] if len(hits) == 1 else None
 
 
-def relay_note(message, target):
+def relay_note(message, target, prompt=""):
     name = speak_name(target)
+    found = _RELAY_RE.match(norm_vn(prompt or ""))
+    asking = bool(found) and found.group(2) in _RELAY_ASK
     rule = respect_rule(target.id) if target.id in RESPECTED else addressing_rule(target.id)
     extra = ""
     if target.id in (GIRLFRIEND_ID, GIRLFRIEND_ID2):
@@ -4224,9 +4236,29 @@ def relay_note(message, target):
     return (
         f"[{speak_name(message.author)} nhờ Zun nói hộ một câu với {name}. Tin Zun sắp gửi sẽ được gửi THẲNG cho {name} và ping "
         f"đúng {name}: viết đúng 1 câu ngắn nói TRỰC TIẾP với {name}, làm đúng việc được nhờ (chào / chúc / cảm ơn / xin lỗi / "
-        f"hỏi thăm...), xưng hô theo {name} chứ không theo người nhờ; người nhờ gọi {name} bằng anh / chị / tên gì thì dùng lại cách "
-        "gọi đó. Không nói với người nhờ, không nhắc lại lời nhờ, không tự gõ @ hay ký hiệu ping." + extra
+        f"hỏi thăm / hỏi / nhờ / nhắn lại...), xưng hô theo {name} chứ không theo người nhờ; người nhờ gọi {name} bằng anh / chị / tên "
+        "gì thì dùng lại cách gọi đó. Không nói với người nhờ, không nhắc lại lời nhờ, không tự gõ @ hay ký hiệu ping." + extra
+        + (_relay_ask_note(message, name) if asking else "")
         + ("\n" + rule if rule else "") + "]"
+    )
+
+
+def _relay_ask_note(message, name):
+    """Được bảo 'hỏi X ấy' / 'nhờ X đi': X chưa biết đầu đuôi, nên câu gửi X phải tự nói đủ việc cần hỏi."""
+    stuck = _role_stuck_why.get(getattr(message.guild, "id", 0))
+    history = memory.get((message.channel.id, message.author.id)) or ()
+    last_bot = next(
+        (m["content"] for m in reversed(list(history)) if m.get("role") == "assistant" and isinstance(m.get("content"), str)
+         and not m["content"].startswith("<<")), "",
+    )
+    return (
+        f"\nĐây là bảo Zun đi HỎI / NHỜ {name}. Người nhờ nói rõ hỏi gì thì hỏi đúng điều đó. Người nhờ KHÔNG nói hỏi gì (chỉ bảo "
+        f"'hỏi {name} ấy') thì việc cần hỏi là việc Zun với người nhờ đang nói dở ở mấy câu ngay trước: thường là điều CHÍNH ZUN vừa "
+        f"xin người nhờ mà họ bảo qua hỏi {name}, khi đó Zun xin {name} đúng điều ấy cho mình. {name} chưa biết đầu đuôi, nên trong "
+        "câu phải NÓI ĐỦ: cần gì, ở cái gì (gọi đúng tên role / kênh / thứ đó), kèm ý là người nhờ bảo qua hỏi. Cấm nói trống kiểu "
+        "'nhờ hỏi việc này', 'vụ kia'. Được dài tới 2 câu ngắn, ở dạng hỏi xin, không sai bảo."
+        + (f" (Việc Zun đang vướng thật: {stuck}.)" if stuck else "")
+        + (f"\nCâu Zun nói với người nhờ ngay trước đó (việc đang nói dở nằm ở đây): \"{last_bot[:300]}\"" if last_bot else "")
     )
 
 
@@ -7803,6 +7835,15 @@ async def ai_chat(gid, key, prompt, extra_context="", user_name="", image_blocks
         address = addressing_rule(key[1])
         if address:
             chat_rule += "\n" + address
+        elif not is_respected:
+            # Kênh vừa có đoạn Zun nói anh–em với Nấm hay tôi–bà với Vy: model hay bắt chước sang người đang nhắn.
+            chat_rule += (
+                "\n[XƯNG HÔ với người đang nhắn: Zun tự xưng \"t\", gọi họ là \"m\""
+                + (" hoặc \"boss\"" if is_owner_chat else "")
+                + ". Trong tin gần đây của kênh có thể có câu Zun xưng anh–em hay tôi–ông/bà với NGƯỜI KHÁC: đó là cách nói riêng "
+                "với người đó, KHÔNG dùng với người đang nhắn. Cấm Zun tự xưng \"anh\" / \"em\" và cấm gọi người này là "
+                "\"anh\" / \"em\".]"
+            )
     about_ids = list(about_ids) + [rid for rid in named_respected(prompt, key[1]) if rid not in about_ids]
     about_block = about_people_context(about_ids, skip_id=key[1])
     if SHUNNED_NAME_RE.search(prompt or "") and SHUNNED_NOTE not in about_block:
@@ -8924,7 +8965,7 @@ async def on_message(message):
     if relay_to is not None and time.time() - _relay_last.get((message.channel.id, relay_to.id), 0) < RELAY_GAP_SECONDS:
         relay_to = None
     if relay_to is not None:
-        extra = (extra + "\n\n" + relay_note(message, relay_to)).strip()
+        extra = (extra + "\n\n" + relay_note(message, relay_to, prompt)).strip()
         if relay_to.id not in about_ids:
             about_ids.append(relay_to.id)
 
@@ -9001,6 +9042,12 @@ ADMIN_INTENT_PROMPT = (
     '- kick: đá khỏi server. Tham số: target, reason.\n'
     '- add_role / remove_role: thêm/gỡ role cho người. Tham số: target, role.\n'
     '- create_role: tạo role mới. Tham số: name, color (hex "#ff0000", tuỳ chọn).\n'
+    '- edit_role: SỬA / TRANG TRÍ một role ĐÃ CÓ ("đổi màu role X thành đỏ", "đổi tên role X thành Y", "thêm icon cho role X", '
+    '"cho role X hiện riêng", "trang trí role X", "làm đẹp role X", "decor role X"). Tham số: name (tên role hiện có), new_name '
+    '(tuỳ chọn), color (hex "#ff0000", tuỳ chọn), color2 (hex màu thứ hai để thành màu chuyển, tuỳ chọn), emoji (đúng 1 emoji làm '
+    'icon, tuỳ chọn), hoist (true = hiện riêng một nhóm trong danh sách thành viên), mentionable (true / false). Họ chỉ bảo "trang '
+    'trí" / "làm đẹp" / "decor" mà không nói cụ thể thì thêm decorate true và BẮT BUỘC tự chọn rồi điền đủ color, color2 (hex) và '
+    'emoji hợp với nghĩa của tên role. "role X của A" = role tên X (A chỉ là người đang mang role đó).\n'
     '- delete_role: xoá role. Tham số: name.\n'
     '- create_channel: tạo kênh/tab mới. Tham số: name, kind ("text"|"voice"|"category"), category (tuỳ chọn).\n'
     '- delete_channel: xoá kênh/tab. Tham số: name.\n'
@@ -9522,11 +9569,37 @@ async def _admin_find_member(message, name, prefer_voice=False):
     return None
 
 
+_ADMIN_COLOR_NAMES = {
+    "do": 0xE74C3C, "do tham": 0x992D22, "do do": 0xC0392B, "hong": 0xFF7EB6, "hong dao": 0xFFB7A5, "hong nhat": 0xFFC0CB,
+    "cam": 0xE67E22, "vang": 0xF1C40F, "vang kim": 0xD4AF37, "xanh la": 0x2ECC71, "xanh luc": 0x2ECC71, "xanh la cay": 0x2ECC71,
+    "xanh ngoc": 0x1ABC9C, "xanh duong": 0x3498DB, "xanh bien": 0x3498DB, "xanh da troi": 0x5DADE2, "xanh lam": 0x3498DB,
+    "xanh": 0x3498DB, "tim": 0x9B59B6, "tim nhat": 0xC39BD3, "den": 0x010101, "trang": 0xFFFFFF, "xam": 0x95A5A6,
+    "nau": 0x8E5A2B, "bac": 0xBDC3C7, "be": 0xF5E6CC,
+}
+_ADMIN_NICE_COLORS = (0xFF7EB6, 0x9B59B6, 0x3498DB, 0x1ABC9C, 0x2ECC71, 0xF1C40F, 0xE67E22, 0xE74C3C, 0x5DADE2, 0xD4AF37)
+
+
 def _admin_parse_color(value):
-    try:
-        return discord.Colour(int(str(value).lstrip("#"), 16))
-    except (ValueError, TypeError):
+    """Màu từ mã hex ("#ff0000", "ff0000", "f00") hoặc tên màu tiếng Việt ("đỏ", "màu hồng đào"). Không ra thì None."""
+    text = _admin_norm(str(value or "")).replace("mau ", "", 1).strip()
+    if not text:
         return None
+    if text in _ADMIN_COLOR_NAMES:
+        return discord.Colour(_ADMIN_COLOR_NAMES[text])
+    digits = text.lstrip("#").replace("0x", "", 1)
+    if re.fullmatch(r"[0-9a-f]{6}", digits):
+        return discord.Colour(int(digits, 16) or 0x010101)
+    if re.fullmatch(r"[0-9a-f]{3}", digits):
+        return discord.Colour(int("".join(ch * 2 for ch in digits), 16) or 0x010101)
+    return None
+
+
+def _admin_one_emoji(value):
+    """Đúng một emoji thường (không chữ, không số, không phải emoji riêng của server) để làm icon role."""
+    text = str(value or "").strip()
+    if not text or len(text) > 12 or re.search(r"[\w<>@#:/\s]", text):
+        return ""
+    return text
 
 
 def _admin_target_error(guild, member, for_timeout=False):
@@ -9638,6 +9711,55 @@ async def _run_admin_action(message, action):
         color = _admin_parse_color(action.get("color"))
         role = await guild.create_role(name=name, colour=color or discord.Colour.default(), reason=reason)
         return f"✅ đã tạo role {role.name}"
+    if a_type == "edit_role":
+        wanted_name = action.get("name") or action.get("role")
+        role = _admin_find_role(guild, wanted_name)
+        if role is None:
+            raise LookupError(f'không có role tên "{wanted_name}"')
+        me = guild.me
+        if me is not None and guild.owner_id != me.id and role >= me.top_role:
+            raise LookupError(
+                f'role "{role.name}" nằm ngang hoặc trên role cao nhất của Zun nên Zun không sửa được; kéo role của Zun lên trên '
+                "role đó là sửa được"
+            )
+        features = set(getattr(guild, "features", ()) or ())
+        decorate = action.get("decorate") is True
+        changes, done = {}, []
+        color, color2 = _admin_parse_color(action.get("color")), _admin_parse_color(action.get("color2"))
+        if decorate and color is None:
+            color = discord.Colour(random.choice(_ADMIN_NICE_COLORS))
+        if color is not None:
+            changes["colour"] = color
+            done.append(f"màu #{color.value:06x}")
+            if color2 is not None and "ENHANCED_ROLE_COLORS" in features:
+                changes["secondary_colour"] = color2
+                done[-1] = f"màu chuyển #{color.value:06x} sang #{color2.value:06x}"
+        new_name = re.sub(r"\s+", " ", str(action.get("new_name") or "")).strip()[:90]
+        emoji = _admin_one_emoji(action.get("emoji"))
+        if emoji:
+            if "ROLE_ICONS" in features:
+                changes["display_icon"] = emoji
+                done.append(f"icon {emoji}")
+            elif emoji not in (new_name or role.name):
+                new_name = f"{emoji} {new_name or role.name}"[:100]   # server chưa mở icon role: gắn emoji vào tên
+        if new_name and new_name != role.name:
+            changes["name"] = new_name
+            done.append(f'tên thành "{new_name}"')
+        hoist = action.get("hoist")
+        if decorate and not isinstance(hoist, bool):
+            hoist = True
+        if isinstance(hoist, bool) and hoist != bool(getattr(role, "hoist", False)):
+            changes["hoist"] = hoist
+            done.append("cho hiện riêng một nhóm trong danh sách thành viên" if hoist else "thôi hiện riêng nhóm")
+        mentionable = action.get("mentionable")
+        if isinstance(mentionable, bool) and mentionable != bool(getattr(role, "mentionable", False)):
+            changes["mentionable"] = mentionable
+            done.append("cho mọi người tag được role" if mentionable else "không cho tag role nữa")
+        if not changes:
+            raise LookupError(f'chưa rõ muốn sửa gì ở role "{role.name}": màu, tên, icon hay cho hiện riêng một nhóm')
+        old_name = role.name
+        await role.edit(reason=reason, **changes)
+        return f"✅ đã sửa role {old_name}: " + ", ".join(done)
     if a_type == "delete_role":
         role = _admin_find_role(guild, action.get("name"))
         if role is None:
