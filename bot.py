@@ -6883,7 +6883,9 @@ ADMIN_INTENT_PROMPT = (
     '"hết", "tất cả", "toàn bộ", "nãy giờ", "mấy tin" thì KHÔNG phải only_replied dù đang reply: dùng scope / count.\n'
     '- voice_mute / voice_unmute: tắt/mở MIC người đang trong voice. Tham số: target.\n'
     '- voice_deafen / voice_undeafen: chặn/mở NGHE của người trong voice. Tham số: target.\n'
-    '- voice_move: chuyển người sang kênh voice khác. Tham số: target, channel (tên kênh voice đích).\n'
+    '- voice_move: KÉO người ĐANG ngồi voice sang kênh voice khác. Tham số: target, channel (tên kênh voice đích). '
+    '"cho thêm X vào voice", "cho X vào phòng này", "thêm X vào voice", "cho nó vào được" = cho QUYỀN vào: dùng '
+    'channel_permission với permissions ["connect"], allow true, KHÔNG dùng voice_move.\n'
     '- voice_kick: đá người khỏi voice. Tham số: target.\n'
     '- set_nickname: đổi biệt danh / tên hiện trong server của một người hoặc của chính bot. Tham số: target, nickname '
     '(bỏ trống = xoá biệt danh), restore (true = trả về đúng tên trước lần đổi gần nhất: dùng khi chủ server bảo '
@@ -7563,7 +7565,12 @@ async def _run_admin_action(message, action):
     if a_type == "voice_move":
         member = await need_member()
         if member.voice is None or member.voice.channel is None:
-            raise LookupError(f"{member.display_name} đang không ở trong voice")
+            # Người chưa ngồi voice nào thì không kéo được: ý người bảo là CHO PHÉP vào, mở quyền vào voice đó.
+            said = await _run_admin_action(message, {
+                "type": "channel_permission", "channel": action.get("channel") or "", "target": str(member.id),
+                "permissions": ["connect"], "allow": True, "reason": action.get("reason"),
+            })
+            return said + f" ({plain_name(member.display_name)} chưa ngồi voice nào nên không kéo sang được, phải tự bấm vào)"
         vc = _admin_find_channel(guild, action.get("channel"), kinds=discord.VoiceChannel)
         if vc is None:
             raise LookupError(f'không có kênh voice tên "{action.get("channel")}"')
@@ -7695,6 +7702,11 @@ async def _run_admin_action(message, action):
                 labels.append(ADMIN_PERM_NAMES[code][1])
         if not fields:
             raise LookupError("thiếu tên quyền cần chỉnh (xem kênh, nhắn tin, vào voice, nói...)")
+        if {"connect", "speak", "stream"} & set(fields) and not _is_voice_channel(ch) and not str(action.get("channel") or "").strip():
+            # Quyền của voice mà đang nhắn ở kênh text, không nói tên kênh: lấy voice người ra lệnh đang ngồi.
+            ch = _admin_pick_channel(message, "", voice_only=True)
+            if ch is None:
+                raise LookupError("không biết kênh voice nào, người bảo đang không ngồi voice: cần nói tên kênh voice")
         allow = _admin_flag(action.get("allow"), True) if "allow" not in action else _admin_flag(action.get("allow"))
         role_name = str(action.get("role") or "").strip()
         if role_name:
@@ -7715,11 +7727,32 @@ async def _run_admin_action(message, action):
         held = ch.overwrites_for(holder)
         for field in fields:
             setattr(held, field, allow)
+        extra = []
+        is_person = hasattr(holder, "display_name")
+        if allow is True and is_person and not role_name:
+            # Cho vào / cho nhắn mà người đó không THẤY kênh thì cũng như không: mở luôn quyền xem.
+            seen = getattr(ch, "permissions_for", None)
+            if "view_channel" not in fields and seen is not None and not seen(holder).view_channel:
+                held.view_channel = True
+                extra.append("kênh này đang ẩn với người đó nên mở luôn quyền xem kênh")
         await ch.set_permissions(holder, overwrite=None if held.is_empty() else held, reason=reason)
         where = f"voice {ch.name}" if _is_voice_channel(ch) else f"kênh #{ch.name}"
         things = ", ".join(labels)
+        if allow is True and is_person and "connect" in fields and _is_voice_channel(ch):
+            # Voice đặt số người tối đa mà đã kín chỗ thì có quyền cũng không vào được: nới vừa đủ thêm 1 chỗ.
+            limit, inside = getattr(ch, "user_limit", 0) or 0, list(getattr(ch, "members", []) or [])
+            if limit and holder.id not in {m.id for m in inside} and len(inside) >= limit:
+                new_limit = min(len(inside) + 1, 99)
+                try:
+                    await ch.edit(user_limit=new_limit, reason=reason)
+                    extra.append(f"voice đang kín chỗ {len(inside)}/{limit} nên nâng số người tối đa lên {new_limit}")
+                except discord.Forbidden:
+                    extra.append(
+                        f"NHƯNG voice đang kín chỗ {len(inside)}/{limit} và t thiếu quyền Manage Channels để nâng số người "
+                        "tối đa, nên người đó vẫn CHƯA vào được"
+                    )
         if allow is True:
-            return f"✅ đã cho {who} quyền {things} ở {where}"
+            return f"✅ đã cho {who} quyền {things} ở {where}" + ("; " + "; ".join(extra) if extra else "")
         if allow is False:
             return f"✅ đã chặn {who} {things} ở {where}"
         return f"✅ đã trả quyền {things} của {who} ở {where} về mặc định"
@@ -7894,6 +7927,8 @@ async def run_owner_admin_actions(message, prompt, actions):
             )
         except Exception as exc:
             results.append(f"❌ '{action.get('type')}' lỗi {type(exc).__name__}")
+    for action, result in zip(actions, results):
+        log.info("Admin làm %s -> %s", json.dumps(action, ensure_ascii=False)[:300], result[:300])
     summary = "\n".join(results) or "không làm được gì"
     said = summary
     kinds = {str(action.get("type") or "").strip().lower() for action in actions}
