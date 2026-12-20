@@ -3488,10 +3488,11 @@ async def run_pairing(message):
             f"{you} đang không ngồi voice nào, vào phòng rồi gọi {me}",
         ]))
         return
-    people = [m for m in voice.members if not m.bot and m.id not in SHUNNED_IDS]
+    # Boss đứng ngoài trò này: ngồi voice cũng không bị bốc cặp với ai.
+    people = [m for m in voice.members if not m.bot and m.id not in SHUNNED_IDS and m.id != OWNER_ID]
     if len(people) < 2:
         await send_reply(message, random.choice([
-            f"voice có mỗi {len(people)} người, lấy ai mà ghép", f"đủ 2 người trở lên {me} mới ghép được",
+"không đủ người để ghép, cần 2 người trở lên", f"đủ 2 người trở lên {me} mới ghép được",
         ]))
         return
     last = _pair_last.get(voice.id)
@@ -3504,32 +3505,26 @@ async def run_pairing(message):
     _pair_last[voice.id] = (time.time(), last[1] if last else None)
     async with message.channel.typing():
         sexes = await pair_guess_sexes(people)
-    boss = next((m for m in people if m.id == OWNER_ID), None)
-    girl = next((m for m in people if m.id in (GIRLFRIEND_ID, GIRLFRIEND_ID2)), None)
-    fixed = boss is not None and girl is not None        # boss với Nấm cùng ngồi thì là một cặp sẵn, không đem ra bốc
-    pool = [m for m in people if not (fixed and m in (boss, girl))]
     before = last[1] if last else None
-    pairs, left, drawn = [], pool, None
+    pairs, left, drawn = [], people, None
     for _ in range(8):
-        pairs, left = _pair_make(pool, sexes)
+        pairs, left = _pair_make(people, sexes)
         drawn = frozenset(frozenset((a.id, b.id)) for a, b in pairs)
         if drawn != before:
             break
     _pair_last[voice.id] = (time.time(), drawn)
-    if not pairs and not fixed:
+    if not pairs:
         kind = {sexes.get(m.id) for m in people}
         what = "trai" if kind == {"nam"} else "gái" if kind == {"nữ"} else ""
         await send_reply(message, f"voice này toàn {what} thì {me} chịu, không ra cặp nào" if what else f"{me} chưa ghép ra cặp nào")
         return
     lines = [f"ghép đôi voice **{plain_name(voice.name)[:60]}**, {len(people)} người:"]
-    if fixed:
-        lines.append(f"💞 <@{boss.id}> + <@{girl.id}> · 100%, cặp này khỏi bốc")
     lines += [f"💞 <@{a.id}> + <@{b.id}> · {random.randint(51, 99)}%" for a, b in pairs]
     if left:
         lines.append("lẻ bóng vòng này: " + ", ".join(f"<@{m.id}>" for m in left))
     text = "\n".join(lines)[:1900]
     names = {m.id: plain_name(m.display_name) for m in people}
-    log.info("Ghép đôi voice %s do %s gọi: %d cặp, %d lẻ, trai gái %s", voice.name, author, len(pairs) + int(fixed), len(left),
+    log.info("Ghép đôi voice %s do %s gọi: %d cặp, %d lẻ, trai gái %s", voice.name, author, len(pairs), len(left),
              {names[i]: v for i, v in sexes.items()})
     await message.reply(text, mention_author=False, allowed_mentions=discord.AllowedMentions.none())
     spoken = re.sub(r"<@!?(\d+)>", lambda found: names.get(int(found.group(1)), "ai đó"), text)
