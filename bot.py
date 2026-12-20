@@ -816,6 +816,7 @@ def _clean_person(value):
         "mad_why": _clean_short(value.get("mad_why"), 110),
         "name": _clean_short(value.get("name"), 32) or "user",
         "real": _clean_short(value.get("real"), 24),  # tên thật do chính họ (hoặc boss / Vy / Hiếu) nói
+        "sex": value.get("sex") if value.get("sex") in ("nam", "nữ") else "",   # trai / gái do chính họ (hoặc người được ra lệnh) nói
         "call": _clean_short(value.get("call"), 20),
         "self": _clean_short(value.get("self"), 20),
         "locked": bool(value.get("locked")),
@@ -3309,6 +3310,231 @@ async def court_judge(message, prompt, request, picked):
         _court_blame_text((case or {}).get("blame") or parsed["blame"], authors) or "?",
     )
     return answer
+
+
+# ==================== TRÒ GHÉP ĐÔI TRONG VOICE ====================
+# "@Zun ghép đôi đi" lúc đang ngồi voice: đoán trai / gái theo tên rồi bốc cặp ngẫu nhiên cho những người trong kênh voice đó.
+PAIR_COOLDOWN = 8
+PAIR_SEX_TTL = 24 * 3600
+_PAIR_ASK_RE = re.compile(r"\b(?:ghep (?:doi|cap)|boc cap|mai moi)\b")
+_PAIR_AGAIN_RE = re.compile(r"\b(?:ghep lai|boc lai|quay lai|lai di|lan nua|vong nua|tiep di|nua di)\b")
+_PAIR_QUESTION_RE = re.compile(r"\b(?:la|nghia|sao|gi|j|ai voi ai)\b")
+_PAIR_SELF_SEX_RE = re.compile(r"^(?:t|tao|toi|minh|tui|em|e|anh|a|chi|c) la (?:con |thang |dua )?(trai|gai|nam|nu)\b")
+_PAIR_OTHER_SEX_RE = re.compile(r"\bla (?:con |thang |dua )?(trai|gai|nam|nu)\b")
+_PAIR_FACT_RE = re.compile(r"(?i)(?<!\w)(?:nam|nữ|con trai|con gái|trai|gái|bạn trai|bạn gái|chồng|vợ|anh|chị)(?!\w)")
+_pair_last = {}          # id kênh voice -> (lúc ghép, các cặp lần đó)
+_pair_sex = {}           # id người -> (tên lúc đoán, "nam" / "nữ" / "?", lúc đoán)
+_PAIR_FEMALE = set(
+    "vy mai lan linh trang huyen quynh nhu thao ngoc han my nhi yen trinh uyen hoa hong thu hang phuong chi diep tram ly na nga "
+    "oanh thuy nhung vi tuyet loan dao cuc be nu girl thi nuong chau diem hien hue kieu lien nguyet suong thuong xuan".split()
+)
+_PAIR_MALE = set(
+    "huy long hieu hoang nam dung tuan minh duc khoa khang quan son tung thang phuc dat kien cuong hai hung trung viet quang toan "
+    "tai loc phat thinh vu duy nghia hao tri kiet boy van bao binh chien cong dai dong hau khanh khoi luan manh nhat phong quoc "
+    "sang tan thien truong vinh".split()
+)
+PAIR_SEX_PROMPT = (
+    "Việc: đoán giới tính từng người dùng Discord người Việt để chơi trò ghép đôi, dựa vào tên. Mỗi dòng là một người, có số thứ tự. "
+    "Xét theo thứ tự ưu tiên: ghi chú nói rõ trai / gái; tên thật; cách hay được gọi (anh, ông = nam; chị, bà = nữ; m / bạn thì không "
+    "nói lên gì); tên hiển thị và username (tên Việt, tên nước ngoài, chữ như boy / girl / chan / kun / công chúa / hoàng tử, "
+    "emoji điệu...). Tên chỉ là ký hiệu, chữ viết tắt hay từ không gợi ý gì thì ghi \"?\", đừng đoán bừa. "
+    "Chỉ xuất đúng một JSON dạng {\"1\": \"nam\", \"2\": \"nữ\", \"3\": \"?\"}, đủ mọi số, không thêm chữ nào."
+)
+
+
+def _pair_channel(message):
+    """Kênh voice đem ra ghép: kênh người nhắn đang ngồi; không ngồi đâu mà nhắn trong khung chat của một kênh voice thì lấy kênh đó."""
+    voice = getattr(getattr(message.author, "voice", None), "channel", None)
+    if voice is not None:
+        return voice
+    return message.channel if isinstance(message.channel, (discord.VoiceChannel, discord.StageChannel)) else None
+
+
+def is_pair_ask(message, prompt):
+    """'ghép đôi đi', 'chơi ghép đôi', 'ghép cặp voice này'; ngay sau một lượt ghép thì 'ghép lại', 'lần nữa' cũng tính."""
+    if getattr(message, "guild", None) is None or not prompt:
+        return False
+    me = bot.user.id if bot.user else 0
+    if any(int(x) != me for x in re.findall(r"<@!?(\d+)>", prompt)):
+        return False                                   # "ghép đôi @A với @B" là chuyện khác, để chat thường lo
+    flat = norm_vn(prompt)
+    if len(flat.split()) > 12 or _PAIR_QUESTION_RE.search(flat):
+        return False
+    if _PAIR_ASK_RE.search(flat):
+        return True
+    last = _pair_last.get(getattr(_pair_channel(message), "id", 0))
+    return bool(last and time.time() - last[0] < 1800 and len(flat.split()) <= 5 and _PAIR_AGAIN_RE.search(flat))
+
+
+def pair_note_sex(message, prompt):
+    """'t là con gái', hoặc người được ra lệnh bảo '@X là nam': nhớ luôn để lần ghép sau khỏi đoán theo tên."""
+    global _people_dirty
+    flat = norm_vn(prompt or "")
+    if not flat or len(flat.split()) > 8:
+        return
+    found, target = _PAIR_SELF_SEX_RE.match(flat), message.author
+    if not found:
+        others = [u for u in message.mentions if not u.bot and (not bot.user or u.id != bot.user.id)]
+        if len(others) != 1 or not can_command(message.author):
+            return
+        found, target = _PAIR_OTHER_SEX_RE.search(flat), others[0]
+    if not found:
+        return
+    sex = "nam" if found.group(1) in ("trai", "nam") else "nữ"
+    record = get_person(target.id, target.display_name)
+    if record.get("sex") != sex:
+        record["sex"] = sex
+        _people_dirty = True
+        log.info("Ghép đôi: nhớ %s là %s (do %s nói)", record["name"], sex, message.author)
+
+
+def _pair_sex_known(member):
+    """Trai / gái đã biết chắc hoặc vừa đoán gần đây ('' = chưa biết, phải đoán)."""
+    uid = member.id
+    record = people_memory.get(str(uid)) or {}
+    if record.get("sex") in ("nam", "nữ"):
+        return record["sex"]
+    if uid == OWNER_ID:
+        return "nam"
+    if uid in (GIRLFRIEND_ID, GIRLFRIEND_ID2):
+        return "nữ"
+    if uid in RESPECTED:
+        return "nữ" if RESPECTED[uid][1] in ("bà", "chị", "cô") else "nam"
+    cached = _pair_sex.get(uid)
+    if cached and cached[0] == member.display_name and time.time() - cached[2] < PAIR_SEX_TTL:
+        return cached[1]
+    return ""
+
+
+def _pair_sex_by_name(member):
+    """Đoán theo bảng tên Việt hay gặp, dùng khi AI lỗi."""
+    record = people_memory.get(str(member.id)) or {}
+    words = []
+    for raw in (record.get("real"), member.display_name, getattr(member, "global_name", ""), member.name):
+        words += re.findall(r"[a-z]+", norm_vn(str(raw or "")))
+    girl, boy = sum(w in _PAIR_FEMALE for w in words), sum(w in _PAIR_MALE for w in words)
+    return "nữ" if girl > boy else "nam" if boy > girl else "?"
+
+
+async def pair_guess_sexes(members):
+    """Trai hay gái của từng người: đã biết thì lấy luôn, còn lại hỏi AI MỘT lần cho cả nhóm (AI lỗi thì đoán theo bảng tên)."""
+    out, ask = {}, []
+    for member in members:
+        got = _pair_sex_known(member)
+        if got:
+            out[member.id] = got
+        else:
+            ask.append(member)
+    if not ask:
+        return out
+    lines = []
+    for index, member in enumerate(ask, 1):
+        record = people_memory.get(str(member.id)) or {}
+        bits = [f"tên hiển thị: {plain_name(member.display_name)[:40]}", f"username: {str(member.name)[:32]}"]
+        if record.get("real"):
+            bits.append(f"tên thật: {record['real']}")
+        if record.get("call"):
+            bits.append(f"hay được gọi là: {record['call']}")
+        hints = [fact[:80] for fact in record.get("facts") or [] if _PAIR_FACT_RE.search(fact)][:2]
+        if hints:
+            bits.append("ghi chú: " + "; ".join(hints))
+        lines.append(f"{index}. " + " | ".join(bits))
+    guessed = {}
+    try:
+        raw = await _claude(
+            [{"role": "system", "content": PAIR_SEX_PROMPT}, {"role": "user", "content": "\n".join(lines)}], 60 + 14 * len(ask), 0.1, 0,
+        )
+        data = _extract_json_object(raw) or {}
+        for index, member in enumerate(ask, 1):
+            value = norm_vn(str(data.get(str(index), "")))
+            if str(index) in data:
+                guessed[member.id] = "nam" if value in ("nam", "trai", "male") else "nữ" if value in ("nu", "gai", "female") else "?"
+    except Exception as exc:
+        log.warning("Ghép đôi: AI đoán trai gái lỗi (%s), đoán theo bảng tên", type(exc).__name__)
+    for member in ask:
+        sex = guessed.get(member.id) or _pair_sex_by_name(member)
+        if member.id in guessed:
+            _pair_sex[member.id] = (member.display_name, sex, time.time())
+        out[member.id] = sex
+    return out
+
+
+def _pair_make(members, sexes):
+    """Bốc cặp trai – gái ngẫu nhiên; người chưa rõ trai gái thì lấp vào bên đang thiếu. Trả (các cặp, người lẻ)."""
+    males = [m for m in members if sexes.get(m.id) == "nam"]
+    females = [m for m in members if sexes.get(m.id) == "nữ"]
+    unknown = [m for m in members if sexes.get(m.id) not in ("nam", "nữ")]
+    random.shuffle(unknown)
+    while unknown and len(males) != len(females):
+        (males if len(males) < len(females) else females).append(unknown.pop())
+    while len(unknown) >= 2:
+        males.append(unknown.pop())
+        females.append(unknown.pop())
+    random.shuffle(males)
+    random.shuffle(females)
+    count = min(len(males), len(females))
+    return list(zip(males[:count], females[:count])), males[count:] + females[count:] + unknown
+
+
+async def run_pairing(message):
+    """Ghép đôi những người đang ngồi cùng kênh voice với người vừa bảo."""
+    author = message.author
+    you, me = (RESPECTED[author.id][1], "tôi") if author.id in RESPECTED else (
+        ("em", "anh") if author.id in (GIRLFRIEND_ID, GIRLFRIEND_ID2) else ("m", "t"))
+    voice = _pair_channel(message)
+    if voice is None:
+        await send_reply(message, random.choice([
+            f"{you} vào voice đi rồi {me} ghép", f"phải ngồi voice thì {me} mới biết ghép ai với ai",
+            f"{you} đang không ngồi voice nào, vào phòng rồi gọi {me}",
+        ]))
+        return
+    people = [m for m in voice.members if not m.bot and m.id not in SHUNNED_IDS]
+    if len(people) < 2:
+        await send_reply(message, random.choice([
+            f"voice có mỗi {len(people)} người, lấy ai mà ghép", f"đủ 2 người trở lên {me} mới ghép được",
+        ]))
+        return
+    last = _pair_last.get(voice.id)
+    if last and time.time() - last[0] < PAIR_COOLDOWN:
+        try:
+            await message.add_reaction("⏳")
+        except Exception:
+            pass
+        return
+    _pair_last[voice.id] = (time.time(), last[1] if last else None)
+    async with message.channel.typing():
+        sexes = await pair_guess_sexes(people)
+    boss = next((m for m in people if m.id == OWNER_ID), None)
+    girl = next((m for m in people if m.id in (GIRLFRIEND_ID, GIRLFRIEND_ID2)), None)
+    fixed = boss is not None and girl is not None        # boss với Nấm cùng ngồi thì là một cặp sẵn, không đem ra bốc
+    pool = [m for m in people if not (fixed and m in (boss, girl))]
+    before = last[1] if last else None
+    pairs, left, drawn = [], pool, None
+    for _ in range(8):
+        pairs, left = _pair_make(pool, sexes)
+        drawn = frozenset(frozenset((a.id, b.id)) for a, b in pairs)
+        if drawn != before:
+            break
+    _pair_last[voice.id] = (time.time(), drawn)
+    if not pairs and not fixed:
+        kind = {sexes.get(m.id) for m in people}
+        what = "trai" if kind == {"nam"} else "gái" if kind == {"nữ"} else ""
+        await send_reply(message, f"voice này toàn {what} thì {me} chịu, không ra cặp nào" if what else f"{me} chưa ghép ra cặp nào")
+        return
+    lines = [f"ghép đôi voice **{plain_name(voice.name)[:60]}**, {len(people)} người:"]
+    if fixed:
+        lines.append(f"💞 <@{boss.id}> + <@{girl.id}> · 100%, cặp này khỏi bốc")
+    lines += [f"💞 <@{a.id}> + <@{b.id}> · {random.randint(51, 99)}%" for a, b in pairs]
+    if left:
+        lines.append("lẻ bóng vòng này: " + ", ".join(f"<@{m.id}>" for m in left))
+    text = "\n".join(lines)[:1900]
+    names = {m.id: plain_name(m.display_name) for m in people}
+    log.info("Ghép đôi voice %s do %s gọi: %d cặp, %d lẻ, trai gái %s", voice.name, author, len(pairs) + int(fixed), len(left),
+             {names[i]: v for i, v in sexes.items()})
+    await message.reply(text, mention_author=False, allowed_mentions=discord.AllowedMentions.none())
+    spoken = re.sub(r"<@!?(\d+)>", lambda found: names.get(int(found.group(1)), "ai đó"), text)
+    remember_channel_message(message.channel.id, "Zun", spoken[:700])
+    mark_bot_replied(message.channel.id, author.id)
 
 
 # ==================== BẢNG THIỆN CẢM ====================
@@ -11001,6 +11227,17 @@ async def on_message(message):
         if skill_done:
             return
 
+    # Trò ghép đôi trong voice ("ghép đôi đi"): bốc cặp trai – gái ngẫu nhiên cho những người đang ngồi voice.
+    if message.guild is not None:
+        pair_note_sex(message, prompt)
+        if not mad_level and is_pair_ask(message, prompt):
+            try:
+                await run_pairing(message)
+            except Exception as exc:
+                log.error("Ghép đôi lỗi (%s: %s)", type(exc).__name__, str(exc)[:200])
+                await send_reply(message, claude_discord_error(exc))
+            return
+
     # Toà án ("phân xử đi", "t với nó ai sai") và bảng thiện cảm ("m quý ai nhất server"). Đang giận người hỏi thì không làm.
     court_request = court_case = None
     if not mad_level and message.guild is not None and "nguyên văn]" not in voice_note:
@@ -14097,6 +14334,7 @@ def build_help_text():
         "Reply Zun bằng tin thoại, hoặc reply 1 tin thoại rồi ping Zun, là Zun nghe; bảo \"nghe cái voice bên trên rồi dịch\" cũng được\n"
         "`@Zun vẽ con mèo đội mũ` vẽ ảnh (mỗi lần cách nhau gần 1 phút)\n"
         "`/quy` xem Zun quý m cỡ nào\n"
+        "`@Zun ghép đôi đi` lúc đang ngồi voice: Zun bốc cặp trai – gái ngẫu nhiên cho cả phòng, `ghép lại` để bốc vòng mới; Zun đoán sai thì nhắn `@Zun t là nữ` / `t là nam`\n"
         "`@Zun ai tắt mic t thì mở lại` dặn trước, Zun tự làm mỗi khi chuyện đó xảy ra (người được ra lệnh mới dặn được)\n"
         "`/ask` hỏi AI\n"
         "`/mood` đổi mood admin\n"
