@@ -6060,7 +6060,7 @@ _WATCH_DEL_RE = re.compile(r"(?<!\w)(?:xoá|xóa|xoa|delete)(?!\w)")
 _WATCH_WHEN_RE = re.compile(r"(?<!\w)(?:khi|hễ|cứ|mỗi lần|mỗi khi|moi lan|lúc|luc|nếu|neu|từ giờ|tu gio)(?!\w)|^\W*(?:nào|nao)(?!\w)")
 _WATCH_SAY_RE = re.compile(r"(?<!tin )(?<!\w)(?:nhắn|nhan|chat|gửi|gui|nói|noi|gõ|rep|lên tiếng|mở mồm|spam|ho he)(?!\w)")
 _WATCH_STOP_RE = re.compile(
-    r"(?<!\w)(?:thôi\s+(?:không|ko|k|khỏi|đừng|canh|việc|vụ)|huỷ|hủy|huy|bỏ|dừng|ngừng|ngưng|đừng|khỏi|stop)"
+    r"(?<!\w)(?:thôi\s+(?:không|ko|k|khỏi|đừng|canh|việc|vụ)|huỷ|hủy|huy|bỏ|dừng|ngừng|ngưng|đừng|khỏi|stop|không|ko|k|hong|khum|cấm)"
     r"(?:\s+(?:bỏ|việc|cái|vụ|lệnh|chế độ|canh|tự|động|không|ko|k|cho|giúp|luôn))*\s+(?:xoá|xóa|xoa)(?!\w)"
 )
 _WATCH_TIME_RE = re.compile(r"(?<!\w)(\d{1,4})\s*(phút|phut|p|tiếng|tieng|giờ|gio|h|ngày|ngay)(?!\w)")
@@ -6101,8 +6101,15 @@ def _admin_watch_delete_guess(message, prompt):
         return None
     me_id = bot.user.id if bot.user else 0
     people = list({m.id: m for m in getattr(message, "mentions", []) if m.id != me_id}.values())
-    if _WATCH_STOP_RE.search(text) and re.search(r"tin|nhắn|nhan|canh|chat", text):
-        watching = [r for r in auto_rules if r["g"] == guild.id and _rule_is_delete(r) and (is_owner(message.author) or r["by"] == message.author.id)]
+    stop = _WATCH_STOP_RE.search(text)
+    if stop and re.match(r"(?:không|ko|k|hong|khum)(?!\w)", stop.group(0)) and (
+        "?" in (prompt or "") or re.search(r"(?<!\w)(?:sao|tại|vì|có|mà|nếu|thì|chưa|hay)(?!\w)", text)
+    ):
+        stop = None                                    # "sao m ko xoá tin nó" là câu hỏi, không phải bảo thôi
+    if stop and re.search(r"(?<!\w)(?:kênh|kenh|role|voice|biệt danh|nick|server|phòng|ảnh|file)(?!\w)", text):
+        stop = None                                    # "đừng xoá kênh đó" nói chuyện khác
+    if stop and (re.search(r"tin|nhắn|nhan|canh|chat|nữa|nua", text) or len(text.split()) <= 6):
+        watching = [r for r in auto_rules if r["g"] == guild.id and _rule_is_delete(r) and (can_command(message.author) or r["by"] == message.author.id)]
         if not watching:
             return None                                # không có việc canh xoá nào: để AI đọc như câu thường
         return [{"type": "cancel_auto_rule", "which": "xoá tin", "strict": True, "who_ids": [m.id for m in people]}]
@@ -6140,7 +6147,8 @@ async def _rule_command(message, action, a_type):
     global _people_dirty
     guild, author = message.guild, message.author
     in_guild = [r for r in auto_rules if r["g"] == guild.id]
-    mine = in_guild if is_owner(author) else [r for r in in_guild if r["by"] == author.id]
+    # Boss, Vy, Hiếu ngang quyền với các việc dặn trước: ai trong ba người bảo thôi thì việc người kia dặn cũng thôi.
+    mine = in_guild if can_command(author) else [r for r in in_guild if r["by"] == author.id]
     if a_type == "list_auto_rules":
         if not mine:
             return "✅ chưa có việc nào đang được dặn trước cho Zun cả"
@@ -6207,7 +6215,7 @@ async def _rule_command(message, action, a_type):
         for act in do:
             a = str(act.get("type") or "").strip().lower()
             act["type"] = a
-            if a in RULE_BANNED_ACTS or (a in RULE_OWNER_ONLY_ACTS and not is_owner(author)):
+            if a in RULE_BANNED_ACTS or (a in RULE_OWNER_ONLY_ACTS and not can_command(author)):
                 raise LookupError(f"việc '{_RULE_ACT_VN.get(a, a)}' thì Zun không tự động làm được, phải có người bảo từng lần")
             if a not in RULE_OK_ACTS:
                 raise LookupError("chưa hiểu lúc chuyện đó xảy ra thì Zun cần làm gì, nói lại rõ việc cần làm")
@@ -12314,7 +12322,7 @@ async def _run_admin_action(message, action):
         new_name = re.sub(r"\s+", " ", str(action.get("new_name") or action.get("name") or "")).strip()[:100]
         if len(new_name) < 2:
             raise LookupError("chưa biết đổi tên server thành gì")
-        if not is_owner(message.author):
+        if not can_command(message.author):
             raise LookupError("đổi tên cả server thì chỉ boss bảo t mới làm")
         old_name = message.guild.name
         await message.guild.edit(name=new_name, reason=reason)
