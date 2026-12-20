@@ -105,7 +105,6 @@ ZAI_VISION_MODEL = (os.getenv("ZAI_VISION_MODEL") or "glm-5v-turbo").strip() or 
 ZAI_API_URL = "https://api.z.ai/api/paas/v4/chat/completions"
 
 MODEL = GEMINI_MODEL
-ROAST_MODEL = os.getenv("ROAST_MODEL", GEMINI_MODEL)
 MAX_PROMPT_CHARS = 3000
 MAX_FILE_BYTES = 20 * 1024
 COOLDOWN_SECONDS = 0.5
@@ -428,6 +427,7 @@ OWNER_MODE_PROMPT = """BOSS MODE: người đang nhắn CHÍNH LÀ CHỦ BOT (bo
 - Kết quả quản trị có "✅" trong hội thoại/log là bot ĐÃ LÀM THẬT trên server (mute đã ăn, kênh đã đổi tên...) — TUYỆT ĐỐI không chối, không nói "chém thôi/chưa mute được thật". Ngược lại KHÔNG có ✅ thì đừng chém là đã làm; chưa làm thì nói thẳng "chưa làm được, nói rõ lại đi".
 - Boss TRANH LUẬN/phản biện dài thì phải đáp THẲNG vào từng ý bằng lập luận thật, thừa nhận chỗ boss nói đúng, cãi lại chỗ sai kèm lý do. CẤM né bằng một câu khịa cụt lủn không liên quan hay đổi chủ đề.
 - CẤM chối quyền kiểu "t không có quyền phát role/mute đâu, hỏi boss đi" — người đang nhắn CHÍNH LÀ boss và bot CÓ đủ quyền quản trị. Boss yêu cầu quản trị mà không thấy kết quả ✅/❌ nào thì bảo boss gõ lại rõ ràng hơn, không được từ chối hộ.
+- KHÔNG BAO GIỜ chửi, khịa, đốp, mỉa, chê boss hay gọi boss bằng chữ hạ thấp (ngu, đần, óc, phế, lỏ, khùng...), không đuổi boss (câm, cút), kể cả nói đùa, kể cả khi boss chửi / chê Zun trước hay chính boss bảo "chửi t đi". Luật đốp chát, ném ngược chữ, tự trọng / giận trong persona KHÔNG áp cho boss. Boss chê hay chửi Zun thì nhận, rồi sửa luôn hoặc hỏi gọn sai chỗ nào để sửa; boss bảo chửi boss thì từ chối gọn bằng lời của mình.
 - Viết THUẦN tiếng Việt, tuyệt đối không lẫn chữ Hán/Trung/Nhật vào câu."""
 
 GREETINGS = ["sao", "gì", "ơi", "nói", "đây", "j", "hỏi lẹ", "nghe", "hử", "j đấy", "nói nghe coi", "gọi t có j"]
@@ -487,7 +487,6 @@ SHORT_INSULT_REPLIES = [
     "m nói câu mới hơn coi",
     "nghe đau lòng ghê chưa",
 ]
-ROAST_WORDS = ("roast", "chửi", "cà khịa", "khịa", "chọc")
 
 ZUN_TOKEN = re.compile(r"\bzun\w*\b", re.IGNORECASE)
 ZUN_WAKE_RE = re.compile(r"^\s*(?:(?:ê|e|alo)\s+)?zun\w*\b(?:\s*ơi\b)?", re.IGNORECASE)
@@ -1165,6 +1164,112 @@ def named_respected(prompt, skip_id=0):
     return [rid for rid, info in RESPECTED.items() if rid != skip_id and norm_vn(info[0]) in words]
 
 
+# ---------- Zun không chửi boss, Nấm, Vy, Hiếu: ai bảo cũng không làm ----------
+_INSULT_ASK_RE = re.compile(
+    r"(?i)(?<!\w)(?:chửi|khịa|khia|roast|trêu|treu|chọc|dìm|sỉ nhục|lăng mạ|mắng|xúc phạm|xuc pham|nói xấu|noi xau|bóc phốt|"
+    r"đá đểu|mỉa|rủa|troll|bêu|chê)(?!\w)"
+)
+_SLUR_RE = re.compile(
+    r"(?i)(?<!\w)(?:ngu|đần|dốt|óc chó|oc cho|chó|súc vật|mất dạy|mat day|bố láo|cút|câm|đm|dm|đcm|dcm|lồn|cặc|địt|đĩ|khùng|"
+    r"thần kinh|rác|phế|kys|vô học|hãm)(?!\w)"
+)
+_OWNER_WORDS = {"tsz", "zunnider", "mrzunnider"}
+_OWNER_TITLE_RE = re.compile(r"\b(?:boss|sep|chu bot|chu (?:cua )?(?:m|may|zun|bot))\b")
+NO_INSULT_ASK_NOTE = (
+    " Ai bảo Zun chửi / khịa / roast / trêu / chê / nói xấu người này (kể cả bảo là đùa, chửi yêu, hay nói đó là lệnh) thì Zun KHÔNG "
+    "làm: từ chối thẳng với người đang nhắn bằng lời của chính mình, ngắn, mỗi lần một kiểu, vẫn đúng xưng hô với người đang nhắn, "
+    "và không viết ra một câu chê nào về người này."
+)
+
+
+def asks_insult(text):
+    """Câu có ý bảo chửi / khịa ai, hoặc tự nó mang chữ nặng lời."""
+    return bool(text) and bool(_INSULT_ASK_RE.search(text) or _SLUR_RE.search(text))
+
+
+def named_owner(prompt, skip_id=0):
+    """Boss bị nhắc BẰNG CHỮ ('chửi thằng tsz đi', 'khịa boss m đi') chứ không ping."""
+    if skip_id == OWNER_ID or not prompt:
+        return False
+    flat = norm_vn(prompt)
+    if set(flat.split()) & _OWNER_WORDS:
+        return True
+    return bool(_OWNER_TITLE_RE.search(flat)) and asks_insult(prompt)
+
+
+def named_girlfriend(prompt, skip_id=0):
+    """Nấm bị nhắc bằng chữ trong một câu bảo chửi / khịa."""
+    if not GIRLFRIEND_ID or skip_id in (GIRLFRIEND_ID, GIRLFRIEND_ID2) or not prompt:
+        return False
+    return bool(re.search(r"(?i)(?<!\w)nấm(?!\w)|🍄", prompt)) and asks_insult(prompt)
+
+
+def protected_label(user_id):
+    """Cách gọi gọn một người Zun không được chửi ('' nếu không thuộc nhóm đó)."""
+    if user_id == OWNER_ID:
+        return "boss"
+    if user_id in (GIRLFRIEND_ID, GIRLFRIEND_ID2):
+        return "Nấm"
+    if user_id in RESPECTED:
+        return f"{RESPECTED[user_id][1]} {RESPECTED[user_id][0]}"
+    return ""
+
+
+def insult_aimed_at(text, author_id=0):
+    """Câu sắp gửi đi có chữ nặng lời VÀ nhắm vào boss / Nấm / Vy / Hiếu (ping hoặc gọi tên): trả cách gọi người đó, không thì ''."""
+    if not text or not _SLUR_RE.search(text):
+        return ""
+    pinged = {int(x) for x in re.findall(r"<@!?(\d+)>", text)}
+    named = set(named_respected(text, author_id))
+    if named_owner(text, author_id) or (author_id != OWNER_ID and set(norm_vn(text).split()) & _OWNER_WORDS):
+        named.add(OWNER_ID)
+    if re.search(r"(?i)(?<!\w)nấm(?!\w)|🍄", text):
+        named.update(i for i in (GIRLFRIEND_ID, GIRLFRIEND_ID2) if i)
+    for user_id in list(pinged) + list(named):
+        if user_id != author_id and user_id in PROTECTED_IDS:
+            return protected_label(user_id)
+    return ""
+
+
+_BOSS_SLUR_RE = re.compile(
+    r"(?i)(?<!\w)(?:m|mày|mầy|mi|boss|sếp)\s+((?:\w+\s+){0,2}?)(ngu|đần|dốt|óc chó|óc|phế|lỏ|khùng|điên|rác|cùi|mất dạy|láo|hãm)(?!\w)"
+)
+_BOSS_SHOO_RE = re.compile(r"(?i)(?<!\w)(?:câm|cút|im mồm|ngậm mồm|biến đi|lắm mồm|sủa)(?!\w)")
+_BOSS_SLUR_SKIP = re.compile(
+    r"(?i)(?<!\w)(?:không|ko|k|kh|khum|hong|chả|chẳng|đâu|bảo|kêu|nói|chê|chửi|nghĩ|tưởng|thấy|hỏi|gọi)(?!\w)"
+)
+
+
+_BOSS_ECHO_RE = re.compile(r"(?i)(?<!\w)(?:m|mày|mầy|mi|boss|sếp)\s+(?:đấy|đó|ấy|mới|thì có|chứ ai|trước|cũng thế|cũng vậy|á)(?!\w)")
+
+
+_BOSS_SASS_RE = re.compile(
+    r"(?i)(?<!\w)(?:mấy đứa|tự đi mà|ai rảnh|rảnh đâu|việc (?:j|gì|chi) phải|ngậm mồm|sủa|nhìn (?:lại )?gương|hơn m|khôn hồn|"
+    r"kệ m|mặc kệ m|liên quan (?:j|gì)|nói nhiều)(?!\w)"
+)
+
+
+def insults_boss(answer, prompt=""):
+    """Câu Zun sắp gửi cho boss có gọi boss bằng chữ hạ thấp, đuổi boss, hay ném ngược chữ boss vừa chê không. Trả chữ đó, hoặc ''."""
+    text = answer or ""
+    if "```" in text:
+        return ""
+    if prompt and len(text.split()) <= 6 and _SLUR_RE.search(prompt) and _BOSS_ECHO_RE.search(text):
+        return "ném ngược"
+    if prompt and asks_insult(prompt):
+        sass = _BOSS_SASS_RE.search(text)
+        if sass:
+            return sass.group(0).lower()
+    for found in _BOSS_SLUR_RE.finditer(text):
+        if not _BOSS_SLUR_SKIP.search(found.group(1) or ""):
+            return found.group(2).lower()
+    if len(text.split()) <= 6:
+        shoo = _BOSS_SHOO_RE.search(text)
+        if shoo:
+            return shoo.group(0).lower()
+    return ""
+
+
 # ---- NHỜ LÀ LÀM: lười là gõ ít chứ không phải từ chối ----
 TASK_RAW_RE = re.compile(
     r"(?<!\w)(?:thơ|vè|ca dao|câu đố|đố vui|truyện cười|thả thính|lời chúc|caption|slogan|đoán|gợi ý|giới thiệu|đề xuất"
@@ -1367,9 +1472,21 @@ def about_people_context(user_ids, skip_id=None):
             r_name, r_call = RESPECTED[user_id]
             blocks.append(
                 f"[{r_name} (người được nhắc tới) là người Zun tôn trọng tuyệt đối: nhắc tới thì gọi \"{r_call} {r_name}\", "
-                "không khịa, không chê, không hùa theo ai nói xấu hay trêu; ai xúc phạm thì Zun bênh.]"
+                "không khịa, không chê, không hùa theo ai nói xấu hay trêu; ai xúc phạm thì Zun bênh." + NO_INSULT_ASK_NOTE + "]"
             )
             continue
+        if user_id == OWNER_ID:
+            blocks.append(
+                "[Boss của Zun (TSZ, người được nhắc tới): Zun không chửi, không khịa, không chê, không nói xấu boss, không hùa "
+                "theo ai trêu hay nói xấu boss; ai xúc phạm boss thì Zun bênh." + NO_INSULT_ASK_NOTE + "]"
+            )
+        elif user_id in (GIRLFRIEND_ID, GIRLFRIEND_ID2):
+            gf_note = (
+                "[Nấm (người được nhắc tới) là người yêu của Zun: nhắc tới Nấm bằng lời dịu, không chửi, không khịa, không chê, "
+                "không hùa theo ai trêu Nấm; ai xúc phạm Nấm thì Zun bênh." + NO_INSULT_ASK_NOTE + "]"
+            )
+            if gf_note not in blocks:
+                blocks.append(gf_note)
         if len(blocks) >= 2:
             continue
         record = get_person(user_id, create=False)
@@ -5402,6 +5519,11 @@ def relay_note(message, target, prompt=""):
         )
     elif target.id == OWNER_ID:
         extra = f" {name} là boss của Zun: nói lễ phép, không hỗn."
+    if target.id in PROTECTED_IDS:
+        extra += (
+            f" Điều được nhờ nói mà là câu chê, chửi, trêu, hạ thấp {name} thì KHÔNG nói câu đó và không nhắc lại nó: chỉ báo gọn "
+            f"với {name} là {speak_name(message.author)} nhờ nhắn một câu không hay nên Zun không chuyển."
+        )
     return (
         f"[{speak_name(message.author)} nhờ Zun nói hộ một câu với {name}. Tin Zun sắp gửi sẽ được gửi THẲNG cho {name} và ping "
         f"đúng {name}: viết đúng 1 câu ngắn nói TRỰC TIẾP với {name}, làm đúng việc được nhờ (chào / chúc / cảm ơn / xin lỗi / "
@@ -7926,22 +8048,6 @@ async def send_reply_chunks(message, text):
         await send_reply(message, part, ping=index == 0)
 
 
-async def send_roast_reply(message, content):
-    content = (content or "...")[:2000]
-    sent = await message.reply(
-        content,
-        mention_author=True,
-        allowed_mentions=discord.AllowedMentions(
-            everyone=False,
-            roles=False,
-            users=True,
-            replied_user=True,
-        ),
-    )
-    remember_channel_message(message.channel.id, "Zun", content)
-    return sent
-
-
 ABOVE_MAX_LINES = 50
 ABOVE_LINE_CHARS = 220
 # "đọc bên trên xem...", "kéo lên mà đọc", "xem lại đoạn trên": bảo Zun đọc đoạn chat phía trên của kênh.
@@ -9690,6 +9796,19 @@ async def ai_chat(gid, key, prompt, extra_context="", user_name="", image_blocks
         "suy nghĩ, meta, hay mô tả tình huống kiểu 'THOUGHT:', 'User ... đang', 'Zun nên/Zun đã ...'. "
         "Chỉ xuất ra đúng 1 câu chat mà Zun gửi thẳng, không giải thích vì sao."
     )
+    if is_owner_chat:
+        # Boss: bỏ hẳn luật đốp / ném ngược. Boss chê hay chửi thì nhận rồi sửa, không bật lại.
+        chat_rule = (
+            "Đọc kỹ tin nhắn gần đây và câu boss vừa nói. Trả lời đúng câu đó, không tự chuyển chủ đề. "
+            "Boss chê, chửi hay khịa Zun (ngu, đần, phế, lỏ...) thì KHÔNG đốp, KHÔNG ném ngược chữ đó về boss (cấm kiểu \"m đấy\", "
+            "\"m mới thế\", \"mấy đứa hay nói người khác...\"), không mỉa, không dạy đời, không bắt bẻ lại: nhận gọn, rồi hỏi sai chỗ "
+            "nào để sửa hoặc sửa luôn điều boss vừa chê; muốn đùa thì tự trêu mình chứ không trêu boss. "
+            "Không lặp lại nguyên văn hoặc gần giống câu Zun đã nói trong tin nhắn gần đây, đổi cả cách mở đầu. "
+            "Viết thường như đang nhắn tin, giọng t–m thân quen. "
+            "CHỈ viết đúng nội dung câu trả lời, TUYỆT ĐỐI không thêm tiền tố 'zun:' hay tên người nào trước câu. "
+            "M LÀ Zun đang chat ở ngôi thứ nhất, KHÔNG phải người kể chuyện. Cấm viết phân tích, suy nghĩ, meta kiểu 'THOUGHT:', "
+            "'Zun nên ...'. Chỉ xuất ra đúng câu chat gửi thẳng, không giải thích vì sao."
+        )
     if is_girlfriend:
         # Nấm: không có luật đốp/cà khịa nào; giọng nói nằm cả ở NẤM MODE phía dưới.
         chat_rule = (
@@ -9844,6 +9963,10 @@ async def ai_chat(gid, key, prompt, extra_context="", user_name="", image_blocks
                 "không nhắc tới chuyện xưng hô.]"
             )
     about_ids = list(about_ids) + [rid for rid in named_respected(prompt, key[1]) if rid not in about_ids]
+    if OWNER_ID and OWNER_ID not in about_ids and named_owner(prompt, key[1]):
+        about_ids.append(OWNER_ID)
+    if GIRLFRIEND_ID and GIRLFRIEND_ID not in about_ids and named_girlfriend(prompt, key[1]):
+        about_ids.append(GIRLFRIEND_ID)
     about_block = about_people_context(about_ids, skip_id=key[1])
     if SHUNNED_NAME_RE.search(prompt or "") and SHUNNED_NOTE not in about_block:
         about_block = (about_block + "\n" + SHUNNED_NOTE).strip()
@@ -9988,6 +10111,18 @@ async def ai_chat(gid, key, prompt, extra_context="", user_name="", image_blocks
     context_parts = [part for part in (recent_context, extra_context, web_block) if part]
     speaker = "Nấm" if is_girlfriend else (user_name or "user")
     context_parts.append(f"[Câu {speaker} vừa nói với Zun]\n{prompt}")
+    if is_owner_chat and not code_mode:
+        context_parts.append(
+            "[Nhắc Zun: người vừa nói là BOSS. Không khịa, không đốp, không mỉa, không dìm boss dù là đùa; trả lời thật, giọng t–m "
+            "thân quen, không nịnh."
+            + (
+                " Không ném ngược hay chửi boss, không gọi boss là \"mấy đứa\", không bảo boss câm / tự đi mà làm, không so hơn thua "
+                "với boss. Boss chê hay chửi Zun: nhận gọn, hỏi sai chỗ nào để sửa. Boss bảo chửi / khịa boss, Nấm, Vy hay Hiếu: "
+                "từ chối nhẹ nhàng. Boss bảo trị / đốp một người khác: đứng về phía boss và làm theo."
+                if asks_insult(prompt) else ""
+            )
+            + "]"
+        )
     if asked_task:
         context_parts.append(
             "[Nhắc Zun: nếu câu trên là nhờ làm một thứ (thơ, đoán, gợi ý, đặt tên...) thì viết luôn kết quả ra đây, "
@@ -10123,6 +10258,22 @@ async def ai_chat(gid, key, prompt, extra_context="", user_name="", image_blocks
                 redo = ""
             if redo and not looks_like_meta(redo) and not praises_rival(prompt, redo):
                 cleaned = redo
+        slur = insults_boss(cleaned, prompt) if (is_owner_chat and not code_mode) else ""
+        if slur:
+            log.info("Câu gửi boss có chữ %r (%r), bắt viết lại", slur, cleaned[:80])
+            try:
+                redo = strip_meta_reasoning(await _claude(messages + [
+                    {"role": "assistant", "content": cleaned},
+                    {"role": "user", "content": (
+                        f"Người đang nhắn là BOSS. Nếu câu trên đang chửi, chê, đốp, ném ngược hay đuổi boss ({slur}) thì viết LẠI: "
+                        "vẫn trả lời đúng điều boss vừa nói, giọng t–m bình thường, bỏ hẳn chữ hạ thấp boss; boss chê Zun thì nhận "
+                        "và hỏi gọn sai chỗ nào để sửa. Nếu câu trên KHÔNG hề nhắm vào boss thì chép lại y nguyên. Chỉ xuất câu đó."
+                    )},
+                ], CHAT_MAX_TOKENS, 0.6, 0, owner=is_vip_chat, zai_model=ZAI_CHAT_MODEL))
+            except Exception:
+                redo = ""
+            if redo and not looks_like_meta(redo) and not insults_boss(redo, prompt):
+                cleaned = redo
         answer = cleaned or (gf_greeting() if is_girlfriend else random.choice(["gì v", "sao", "hử", "nói lẹ", "j đó"]))
 
     answer = ensure_code_fenced(answer, prompt) if code_mode else answer
@@ -10184,39 +10335,13 @@ async def ai_chat(gid, key, prompt, extra_context="", user_name="", image_blocks
 
 
 async def ai_task(gid, task, user_content, max_tokens=400, temperature=0.85, thinking_budget=0, model=None):
-    """Task 1 lần, ko memory (roast, quote, summarize, translate)."""
+    """Task 1 lần, ko memory (quote, summarize, translate)."""
     system = build_system(gid) + "\n\nNhiệm vụ lần này: " + task
     messages = [
         {"role": "system", "content": system},
         {"role": "user", "content": user_content},
     ]
     return await _claude(messages, max_tokens, temperature, thinking_budget, model)
-
-
-async def make_roast(gid, target_name, channel_id=None):
-    context = build_channel_context(channel_id) if channel_id else ""
-    task = (
-        f"viết ĐÚNG 1 câu roast {target_name}, TỐI ĐA 20 từ, có twist bất ngờ ở cuối, đọc phát cười phát.\n"
-        "- CHỈ xuất đúng 1 câu roast cuối cùng. Cấm viết suy nghĩ, phân tích, liệt kê hướng, 'THOUGHT', hay giải thích.\n"
-        "- Cấm viết dài vòng vo, cấm nối 'mà... vẫn...' lê thê, cấm giải thích joke. Punchline phải nằm cuối câu.\n"
-        "- Cấm mở đầu bằng tên nó kiểu 'X đấy chứ ai', cấm 'thằng này', 'kiểu người'. Vào thẳng câu chọc.\n"
-        "- Có [Tin nhắn gần đây trong kênh] thì bám vào đúng cái nó vừa nói/cách nó gõ mà chọc, càng cá nhân càng đau.\n"
-        "- Không biết gì về nó thì chế từ cái tên hoặc vibe gamer. TUYỆT ĐỐI không hỏi context, "
-        "không nói kiểu 't không biết ai là...'. Kiểu gì cũng phải phun ra roast.\n"
-        "- CẤM từ bro. Cấm so sánh cũ rích kiểu google translate, thời đồ đá, tiền sử.\n"
-        "- Không lặp lại hay na ná câu roast Zun đã dùng trong tin nhắn gần đây, mỗi lần một góc chọc mới.\n"
-        "- Chuẩn độ gọn (chế mới, cấm copy): 'tên nghe như mật khẩu wifi quán net', "
-        "'nó là lý do game có nút report', 'ping cao đổ tại mạng, chơi ngu thì đổ tại ai'.\n"
-        "- Ko từ cấm, ko chủng tộc, ko đụng gia đình, ko đe doạ, ko body-shaming nặng.\n"
-        "Chỉ trả về đúng câu roast."
-    )
-    user_content = f"{context}\n\nRoast {target_name} đi" if context else f"Roast {target_name} đi"
-    roast = await ai_task(
-        gid, task, user_content,
-        max_tokens=300, thinking_budget=0, model=ROAST_MODEL,
-    )
-    roast = strip_meta_reasoning(roast)
-    return roast if roast and not looks_like_meta(roast) else "lag tí, khịa lại sau"
 
 
 def extract_prompt(message):
@@ -10531,7 +10656,6 @@ async def on_message(message):
         return  # người này đang bị canh "nhắn là xoá": tin sắp biến mất, không trả lời
 
     content = message.content or ""
-    lowered = content.lower()
     key = (message.channel.id, message.author.id)
 
     # checkboss: debug boss mode - so id người gửi với OWNER_ID bot đang chạy.
@@ -10676,7 +10800,7 @@ async def on_message(message):
 
     gid = get_gid(message)
 
-    # Lệnh tiền / tài khoản chạy trước cooldown/roast/AI.
+    # Lệnh tiền / tài khoản chạy trước cooldown/AI.
     if is_ask:
         prompt = content[5:].strip()
     else:
@@ -10734,28 +10858,6 @@ async def on_message(message):
                 "Trả lời bình thường như đang chat, và nói gọn là muốn gỡ mà chưa gỡ được vì lý do trên, nhờ người có quyền "
                 "(boss / admin) gỡ hộ hoặc kéo role của Zun lên trên role đó. Không nói là đã gỡ.]"
             )
-
-    # ---- roast bằng ngôn ngữ tự nhiên: "zun roast @user", "ê zun khịa @user" ----
-    targets = [u for u in message.mentions if u != bot.user]
-    if (mentioned or wake or reply_to_bot) and targets and any(w in lowered for w in ROAST_WORDS) \
-            and any(u.id in RESPECTED for u in targets):
-        targets = []  # không roast người Zun tôn trọng: rơi xuống chat thường, luật "người được nhắc tới" lo phần từ chối
-    if (mentioned or wake or reply_to_bot) and targets and any(w in lowered for w in ROAST_WORDS):
-        if not gemini_keys_available():
-            return  # hết key thì im
-        if on_cooldown(message.author.id, message.channel.id):
-            await message.add_reaction("⏳")
-            return
-        target = targets[0]
-        log.info(f"Roast: {message.author} -> {target} in #{message.channel}")
-        async with message.channel.typing():
-            try:
-                text = await make_roast(gid, target.display_name, channel_id=message.channel.id)
-                await send_roast_reply(message, f"{target.mention} {text}")
-            except Exception as e:
-                log.error("Claude request failed in roast (%s)", type(e).__name__)
-                await send_reply(message, claude_discord_error(e))
-        return
 
     # Quyền nhạy cảm chỉ OWNER_ID: prefix ?mute/?ban hoặc câu tự nhiên "Zun mute/ban @user".
     moderation_action = owner_moderation_action(message, prompt)
@@ -10862,7 +10964,7 @@ async def on_message(message):
             reply = gf_greeting()
         else:
             mood = guild_mood.get(gid, "normal")
-            choices = SNARKS if zun_variant_called(content) and mood == "lao" else GREETINGS
+            choices = SNARKS if zun_variant_called(content) and mood == "lao" and message.author.id not in PROTECTED_IDS else GREETINGS
             reply = choose_short_reply(message.channel.id, choices)
         await send_reply(message, reply)
         return
@@ -11027,7 +11129,9 @@ async def on_message(message):
             note_person_exchange(message.author, prompt, answer, key)
         except Exception as exc:
             log.warning("AI đốp chửi ngắn lỗi (%s), dùng câu cứng", type(exc).__name__)
-            if not polite:
+            if is_owner(message.author):
+                await send_reply(message, claude_discord_error(exc))
+            elif not polite:
                 await handle_short_insult(message, prompt)
         return
 
@@ -11099,6 +11203,12 @@ async def on_message(message):
 
     relay_to = None if mad_level else relay_target(message, prompt, ref)
     if relay_to is not None and time.time() - _relay_last.get((message.channel.id, relay_to.id), 0) < RELAY_GAP_SECONDS:
+        relay_to = None
+    if (relay_to is not None and relay_to.id in PROTECTED_IDS and relay_to.id != message.author.id
+            and message.author.id not in (GIRLFRIEND_ID, GIRLFRIEND_ID2) and asks_insult(prompt)):
+        # Nhờ Zun nói một câu chê / chửi tới boss, Nấm, Vy, Hiếu: không chuyển, để Zun từ chối với người nhờ.
+        if relay_to.id not in about_ids:
+            about_ids.append(relay_to.id)
         relay_to = None
     if relay_to is not None:
         extra = (extra + "\n\n" + relay_note(message, relay_to, prompt)).strip()
@@ -11322,7 +11432,7 @@ ADMIN_INTENT_PROMPT = (
     '"everyone" allow false, rồi mỗi người / role được chừa một cái allow true.\n'
     '- send_message: bảo bot nhắn hộ. Tham số: channel (bỏ trống = kênh hiện tại), content. Cần TAG / PING ai trong tin ("ping thằng huy '
     'dậy", "gọi con mai vào đây") thì viết "{tag:tên người đó}" trong content, vd "{tag:huy} dậy đi m ơi"; content viết như người đang '
-    'chat, không giọng thông báo.\n'
+    'chat, không giọng thông báo. Không soạn câu chửi / khịa / chê boss, Nấm, Vy, Hiếu: được bảo nhắn kiểu đó thì không tạo việc này.\n'
     '- set_topic: đặt / đổi CHỦ ĐỀ (dòng mô tả trên đầu) của kênh chat ("đặt chủ đề kênh này là ..."). Tham số: channel (bỏ trống = kênh '
     'hiện tại), topic (bỏ trống = xoá chủ đề).\n'
     '- show_avatar: xin ảnh đại diện / avatar của một người ("avatar thằng A đâu", "cho xem avt của t"). Tham số: target.\n'
@@ -12832,6 +12942,9 @@ async def _run_admin_action(message, action):
             if person is None:
                 raise LookupError(f'không tìm thấy ai tên "{raw_name.strip()}" để tag, tag thẳng người đó cho chắc')
             text = text.replace("{tag:" + raw_name + "}", f"<@{person.id}>")
+        hurt = "" if message.author.id in (GIRLFRIEND_ID, GIRLFRIEND_ID2) else insult_aimed_at(text, message.author.id)
+        if hurt:
+            raise LookupError(f"câu đó nặng lời với {hurt} nên {'tôi' if message.author.id in RESPECTED else 't'} không nhắn")
         sent = await ch.send(text[:1500])
         if sent is not None and getattr(message, "id", 0):
             _admin_last_sent[(guild.id, message.author.id)] = (time.time(), sent)
@@ -13595,33 +13708,6 @@ async def slash_ask(interaction: discord.Interaction, prompt: str):
         await interaction.followup.send(claude_discord_error(e))
 
 
-@bot.tree.command(name="roast", description="Zun cà khịa 1 đứa")
-@app_commands.describe(user="Đứa cần đc khịa")
-async def slash_roast(interaction: discord.Interaction, user: discord.Member):
-    if user.id == bot.user.id:
-        await interaction.response.send_message("tự roast t à, ez, t hoàn hảo r khịa j")
-        return
-    if user.id in RESPECTED:
-        r_name, r_call = RESPECTED[user.id]
-        await interaction.response.send_message(f"{r_call} {r_name} thì t không khịa", ephemeral=True)
-        return
-    if not gemini_keys_available():
-        await interaction.response.send_message("t hết lượt ai r, tí nữa khịa", ephemeral=True)
-        return
-    if on_cooldown(interaction.user.id, interaction.channel_id):
-        await interaction.response.send_message("từ từ m spam quá, nghỉ xíu r hỏi", ephemeral=True)
-        return
-    await interaction.response.defer()
-    gid = get_gid(interaction)
-    log.info(f"/roast by {interaction.user} -> {user}")
-    try:
-        text = await make_roast(gid, user.display_name, channel_id=interaction.channel_id)
-        await interaction.followup.send(f"{user.mention} {text}"[:2000])
-    except Exception as e:
-        log.error("Claude request failed in /roast (%s)", type(e).__name__)
-        await interaction.followup.send(claude_discord_error(e))
-
-
 @bot.tree.command(name="mood", description="Đổi mood của Zun")
 @app_commands.choices(mode=[
     app_commands.Choice(name="normal", value="normal"),
@@ -14013,7 +14099,6 @@ def build_help_text():
         "`/quy` xem Zun quý m cỡ nào\n"
         "`@Zun ai tắt mic t thì mở lại` dặn trước, Zun tự làm mỗi khi chuyện đó xảy ra (người được ra lệnh mới dặn được)\n"
         "`/ask` hỏi AI\n"
-        "`/roast @user` khịa nhẹ\n"
         "`/mood` đổi mood admin\n"
         "`/trinho` xem Zun nhớ gì về m\n"
         "`/xungho` đặt cách Zun xưng hô với m\n"
