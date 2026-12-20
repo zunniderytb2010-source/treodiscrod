@@ -5620,7 +5620,11 @@ def rule_text(rule, guild):
     who = _rule_person(guild, rule["who"]) if rule["who"] else "bất kỳ ai"
     events = " hoặc ".join(RULE_EVENTS[e] for e in rule["on"])
     if rule.get("word"):
-        events += f' có chữ "{rule["word"]}"'
+        events += " có chữ " + " hoặc ".join(f'"{w}"' for w in _rule_words(rule, plain=True))
+    if rule.get("has"):
+        events += " có nhắc tới " + " hoặc ".join(_rule_person(guild, u) for u in rule["has"])
+    if rule.get("not"):
+        events += " (trừ tin có " + " hoặc ".join(_rule_person(guild, u) for u in rule["not"]) + ")"
     if rule.get("in"):
         channel = guild.get_channel(rule["in"]) if guild is not None else None
         events += f" ở {_chan_name(channel) if channel is not None else 'kênh đã chọn'}"
@@ -5643,6 +5647,9 @@ def _clean_rule(value):
     rule["do"] = "undo" if do == "undo" else [a for a in do if isinstance(a, dict) and a.get("type")][:3] if isinstance(do, list) else None
     rule["exp"] = value.get("exp") if value.get("exp") in ("voice", "time", "never") else "never"
     rule["word"] = str(value.get("word") or "")[:60]
+    for name in ("has", "not"):
+        listed = value.get(name)
+        rule[name] = [int(u) for u in (listed if isinstance(listed, list) else []) if str(u).isdigit()][:5]
     if not (rule["id"] and rule["g"] and rule["by"] and rule["on"] and rule["do"]):
         return None
     return rule
@@ -5834,7 +5841,10 @@ async def _rule_run(rule, guild, event, subject, info):
             trigger = info.get("message")
             if trigger is None or (subject.id in PROTECTED_IDS and not is_owner(author)):
                 continue
-            await trigger.delete()
+            try:
+                await trigger.delete()
+            except discord.NotFound:
+                continue                               # tin đã bị xoá từ trước (vd xét lại lúc tin bị sửa)
             done.append("xoá tin đó")
             continue
         proxy = _RuleMessage(guild, author, here, mentions=[m for m in (subject, actor) if m])
@@ -5867,7 +5877,12 @@ async def fire_rules(guild, event, subject, info):
                 continue                                 # "ai vào / rời voice" nói chung: đổi phòng thì vẫn đang ngồi voice
         if rule.get("in") and getattr(info.get("channel"), "id", 0) != rule["in"]:
             continue
-        if rule.get("word") and norm_vn(rule["word"]) not in info.get("text", ""):
+        if info.get("edit") and not _rule_is_delete(rule):
+            continue                                     # tin bị sửa: chỉ xét lại việc xoá tin, không chào / phạt lần hai
+        if event == "message" and info.get("message") is not None:
+            if not _rule_msg_ok(rule, info["message"], info.setdefault("seen", {})):
+                continue
+        elif rule.get("word") and not any(w in info.get("text", "") for w in _rule_words(rule)):
             continue
         if not _rule_budget(rule):
             continue
@@ -5952,9 +5967,28 @@ async def _rules_on_message(message):
     })
 
 
+async def _rules_on_message_edit(payload):
+    """Tin bị SỬA cũng xét lại việc 'nhắn thì xoá': bot khác hay gửi một tin rỗng ("đang nghĩ...") rồi mới sửa thành nội dung
+    thật, và bấm nút dưới tin của nó cũng là sửa tin."""
+    message = getattr(payload, "message", None)
+    guild = getattr(message, "guild", None)
+    author = getattr(message, "author", None)
+    if guild is None or author is None or (bot.user and author.id == bot.user.id):
+        return
+    watching = [r for r in auto_rules if r["g"] == guild.id and "message" in r["on"] and _rule_is_delete(r)]
+    if not watching or (author.bot and not any(r["who"] == author.id for r in watching)):
+        return
+    if bot.user in (getattr(message, "mentions", None) or []) and can_command(author):
+        return
+    await fire_rules(guild, "message", author, {
+        "message": message, "channel": message.channel, "text": norm_vn(message.content or ""), "bot": author.bot, "edit": True,
+    })
+
+
 for _rule_event, _rule_handler in (
     ("on_voice_state_update", _rules_on_voice), ("on_member_update", _rules_on_member_update),
     ("on_member_join", _rules_on_member_join), ("on_member_remove", _rules_on_member_remove), ("on_message", _rules_on_message),
+    ("on_raw_message_edit", _rules_on_message_edit),
 ):
     bot.add_listener(_rule_handler, _rule_event)
 
@@ -6070,6 +6104,97 @@ def _rule_is_delete(rule):
     return isinstance(rule.get("do"), list) and any(isinstance(a, dict) and a.get("type") == "delete_trigger" for a in rule["do"])
 
 
+def _rule_words(rule, plain=False):
+    """Chữ phải có trong tin; ghi nhiều cách viết cách nhau bằng dấu | thì có MỘT trong số đó là tính ("yêu|love")."""
+    words = [w.strip() for w in str(rule.get("word") or "").split("|") if w.strip()]
+    return words if plain else [w for w in (norm_vn(x) for x in words) if w]
+
+
+def _msg_full_text(message):
+    """Mọi chữ hiện ra trong một tin: nội dung, embed, và chữ trong thẻ kiểu mới của bot khác. Nhãn nút bấm KHÔNG tính (nút
+    "Hate" nằm sẵn dưới mọi tin thì không có nghĩa tin đó nói về hate)."""
+    parts = [getattr(message, "content", "") or ""]
+    for embed in getattr(message, "embeds", None) or []:
+        parts += [
+            getattr(embed, "title", None), getattr(embed, "description", None),
+            getattr(getattr(embed, "author", None), "name", None), getattr(getattr(embed, "footer", None), "text", None),
+        ]
+        for field in getattr(embed, "fields", None) or []:
+            parts += [getattr(field, "name", None), getattr(field, "value", None)]
+    stack, seen = list(getattr(message, "components", None) or []), 0
+    while stack and seen < 200:
+        seen += 1
+        node = stack.pop(0)
+        if getattr(node, "label", None) is None and isinstance(getattr(node, "content", None), str):
+            parts.append(node.content)                 # khối chữ trong thẻ
+        kids = getattr(node, "children", None) or getattr(node, "components", None) or []
+        stack += [k for k in list(kids) if k is not None]
+        if getattr(node, "accessory", None) is not None:
+            stack.append(node.accessory)
+    return "\n".join(p for p in parts if isinstance(p, str) and p)
+
+
+def _rule_names_in(guild, uid, flat):
+    """Tên người này có hiện trong tin không (tin của bot khác hay viết tên chứ không tag). Chữ kiểu 𝕋𝕊ℤ đã đổi về TSZ."""
+    member = guild.get_member(uid) if guild is not None else None
+    for name in {getattr(member, "display_name", None), getattr(member, "global_name", None), getattr(member, "name", None)}:
+        key = " ".join(unicodedata.normalize("NFKC", str(name or "")).lower().split())
+        if len(key) >= 3 and re.search(r"(?<!\w)" + re.escape(key) + r"(?!\w)", flat):
+            return True
+    return False
+
+
+def _rule_msg_ok(rule, message, seen):
+    """Tin này có khớp điều kiện về NỘI DUNG của việc dặn không: chữ phải có, người phải được nhắc tới, người hễ có thì bỏ qua."""
+    if not (rule.get("word") or rule.get("has") or rule.get("not")):
+        return True
+    if "text" not in seen:
+        raw = _msg_full_text(message)
+        seen["text"] = norm_vn(raw)
+        seen["flat"] = " ".join(unicodedata.normalize("NFKC", raw).lower().split())
+        seen["ids"] = {m.id for m in getattr(message, "mentions", None) or []} | {int(x) for x in re.findall(r"<@!?(\d{1,21})>", raw)}
+    words = _rule_words(rule)
+    if words and not any(w in seen["text"] for w in words):
+        return False
+    guild = getattr(message, "guild", None)
+
+    def there(uid):
+        return uid in seen["ids"] or _rule_names_in(guild, uid, seen["flat"])
+
+    if rule.get("has") and not any(there(u) for u in rule["has"]):
+        return False
+    if rule.get("not") and any(there(u) for u in rule["not"]):
+        return False
+    return True
+
+
+_RULE_HAS_CUE = re.compile(r"\b(?:co|nhac|tag|ping|ghep|ship|dinh|ten|chua|reo|goi|ve)\b")
+_RULE_NOT_CUE = re.compile(r"\b(?:tru|ngoai|khong tinh|ko tinh|bo qua|chua ra|except|mien)\b")
+_RULE_GF_ALONE = {"ny", "nguoi yeu", "ny cua t", "nguoi yeu cua t", "ny minh", "ny cua tao", "nguoi yeu cua tao", "bo t", "ghe t"}
+
+
+async def _rule_people(message, raw, label):
+    """Những người ghi trong điều kiện của việc dặn (id, tên, "t", "ny t") -> danh sách id."""
+    if isinstance(raw, (str, int)):
+        raw = re.split(r"\s*(?:,|;|(?<!\w)và(?!\w)|(?<!\w)hoặc(?!\w))\s*", str(raw))
+    out = []
+    plain = _RuleMessage(message.guild, message.author, message.channel)     # không lấy bừa người được tag trong câu
+    for token in [str(x).strip() for x in (raw if isinstance(raw, list) else []) if str(x).strip()][:5]:
+        if token in ("{subject}", "{actor}") or _admin_is_everyone(token):
+            continue
+        if _admin_norm(token) in _RULE_GF_ALONE:
+            token = "ny t"
+        if re.fullmatch(r"<?@?!?\d{1,21}>?", token):
+            member = message.guild.get_member(int(re.sub(r"\D", "", token)))
+        else:
+            member = await _admin_find_member(plain, token)
+        if member is None:
+            raise LookupError(f'chưa rõ "{token}" trong điều kiện {label} là ai, tag thẳng người đó cho chắc')
+        if member.id not in out:
+            out.append(member.id)
+    return out
+
+
 def rule_deletes_message(message):
     """Tin này có đang bị một việc dặn 'người này nhắn thì xoá' xoá không (để Zun khỏi trả lời một tin sắp biến mất)."""
     guild = getattr(message, "guild", None)
@@ -6077,16 +6202,14 @@ def rule_deletes_message(message):
         return False
     if bot.user in message.mentions and can_command(message.author):
         return False
-    text = None
+    seen = {}
     for rule in auto_rules:
         if rule["g"] != guild.id or "message" not in rule["on"] or rule["who"] != message.author.id or not _rule_is_delete(rule):
             continue
         if rule.get("in") and rule["in"] != message.channel.id:
             continue
-        if rule.get("word"):
-            text = norm_vn(message.content or "") if text is None else text
-            if norm_vn(rule["word"]) not in text:
-                continue
+        if not _rule_msg_ok(rule, message, seen):
+            continue
         return True
     return False
 
@@ -6119,6 +6242,8 @@ def _admin_watch_delete_guess(message, prompt):
         return None
     if re.search(r"[\"“”‘’`']|(?<!\w)(?:chữ|từ|câu|bậy|chửi|tục|link|ảnh|hình|sticker|gif|file|ping|tag|kênh|kenh)(?!\w)", text.replace("từ giờ", " ")):
         return None
+    if re.search(r"(?<!\w)(?:có|trừ|ngoại|chứa|nhắc|dính|riêng|bất kể|còn|kết quả|mức|về|ghép|ship|tên)(?!\w)", text):
+        return None                                    # "... có t trong đó thì xoá, trừ ny t": có điều kiện, để AI trích
     expire = "never"
     timed = _WATCH_TIME_RE.search(text)
     if timed:
@@ -6245,12 +6370,22 @@ async def _rule_command(message, action, a_type):
     restore_only = do == "undo" and set(events) <= RULE_RESTORE
     if who in PROTECTED_IDS and who != author.id and not is_owner(author) and not restore_only:
         raise LookupError(f"{_rule_person(guild, who)} là người t không được đụng vào, việc này phải boss dặn")
-    word = str(action.get("word") or "").strip()[:60] if "message" in events else ""
+    word = action.get("word") or action.get("words") or ""
+    word = "|".join(str(w) for w in word) if isinstance(word, list) else str(word)
+    word = "|".join(dict.fromkeys(w.strip() for w in word.split("|") if w.strip()))[:60] if "message" in events else ""
+    has, skip = [], []
+    if "message" in events:
+        # Điều kiện về NGƯỜI được nhắc trong tin chỉ nhận khi câu dặn thật sự nói ra (model nhỏ hay tự điền thêm).
+        if _RULE_HAS_CUE.search(said) or len(said.split()) < 3:
+            has = await _rule_people(message, action.get("has") or action.get("mentions"), "phải có")
+        if _RULE_NOT_CUE.search(said) or len(said.split()) < 3:
+            skip = await _rule_people(message, action.get("unless") or action.get("except") or action.get("not"), "trừ ra")
+        has = [u for u in has if u != who]            # người nhắn không tự nhắc tới chính mình
     only = None
     if action.get("channel") and set(events) <= {"voice_join", "message"}:     # chuyện xảy ra với một người thì không kén kênh
         only = _admin_find_channel(guild, action.get("channel")) or _admin_pick_channel(
             message, str(action.get("channel")), voice_only="voice_join" in events)
-    if "message" in events and not (word or who or only):
+    if "message" in events and not (word or who or only or has):
         raise LookupError("canh mọi tin nhắn của mọi người thì rộng quá, phải nói rõ chữ nào, của ai hoặc ở kênh nào")
     now = int(time.time())
     in_voice = getattr(getattr(author, "voice", None), "channel", None) is not None
@@ -6270,14 +6405,15 @@ async def _rule_command(message, action, a_type):
     else:
         exp, until = "never", 0
     same = next((r for r in in_guild if r["by"] == author.id and r["on"] == events and r["who"] == who and r["do"] == do
-                 and r["word"] == word and r["in"] == getattr(only, "id", 0)), None)
+                 and r["word"] == word and r["in"] == getattr(only, "id", 0)
+                 and (r.get("has") or []) == has and (r.get("not") or []) == skip), None)
     if same is None:
         if len([r for r in in_guild if r["by"] == author.id]) >= RULE_MAX_PER_USER or len(in_guild) >= RULE_MAX_PER_GUILD:
             raise LookupError("đang dặn Zun nhiều việc quá rồi, bỏ bớt việc cũ đi đã")
         same = {"id": max([r["id"] for r in auto_rules] + [now % 100000000]) + 1, "g": guild.id, "by": author.id, "at": now, "n": 0}
         auto_rules.append(same)
     same.update({
-        "ch": message.channel.id, "on": events, "who": who, "in": getattr(only, "id", 0), "word": word, "do": do,
+        "ch": message.channel.id, "on": events, "who": who, "in": getattr(only, "id", 0), "word": word, "has": has, "not": skip, "do": do,
         "exp": exp, "until": until, "left": 0 if (exp != "voice" or in_voice) else now,
     })
     _people_dirty = True
@@ -6303,6 +6439,22 @@ async def _rule_command(message, action, a_type):
         here_perms = message.channel.permissions_for(me) if me is not None and hasattr(message.channel, "permissions_for") else None
         if here_perms is not None and not here_perms.manage_messages:
             notes.append("NHƯNG Zun đang thiếu quyền Quản lý tin nhắn ở kênh này nên chưa xoá được, cần cấp quyền này cho Zun")
+    watched = guild.get_member(who) if who else None
+    if word and watched is not None and watched.bot and hasattr(message.channel, "history"):
+        # Canh chữ trong tin của một BOT khác: đối chiếu với mấy tin gần đây của nó, chữ không khớp tin nào thì nói luôn cho người dặn.
+        try:
+            async def _recent():
+                return [m async for m in message.channel.history(limit=80) if m.author.id == who][:15]
+            recent = await asyncio.wait_for(_recent(), timeout=6)
+        except Exception:
+            recent = []
+        texts = [norm_vn(_msg_full_text(m)) for m in recent]
+        texts = [t for t in texts if t]
+        if texts and not any(w in t for t in texts for w in _rule_words(same)):
+            notes.append(
+                f"NHƯNG mấy tin gần đây của {_rule_person(guild, who)} ở kênh này không tin nào có chữ "
+                + " / ".join(f'"{w}"' for w in _rule_words(same, plain=True)) + ", có khi chữ trong tin của nó viết khác; cần thì nói lại đúng chữ đó"
+            )
     if set(events) & RULE_SELF_CAN and perms is not None and not perms.view_audit_log:
         notes.append("Zun chưa xem được nhật ký kiểm tra nên không phân biệt được người đó tự đổi hay bị người khác đổi, cứ thấy đổi là làm")
     if exp == "voice" and not in_voice:
@@ -10861,7 +11013,9 @@ ADMIN_INTENT_PROMPT = (
     'cứ ... là / từ giờ / lần sau / tự động ... thì ...". Vd "bất cứ ai tắt loa hoặc mic t thì mở lại giúp t", "ai đổi tên t thì đổi lại", '
     '"ai kéo t sang voice khác thì kéo t về", "thằng X mà vào voice này thì đá ra", "ai mới vào server thì gắn role Mem", "ai nhắn chữ abc '
     'thì xoá", "nào t out voice thì xoá kênh afk" (on ["voice_leave"], who = người đó, do [{"type":"delete_channel","name":"tên kênh voice"}]). '
-    'Câu kiểu này KHÔNG phải làm ngay một lần: chỉ trả đúng 1 auto_rule, không kèm voice_unmute / set_nickname... Viết PHẲNG '
+    'Câu kiểu này KHÔNG phải làm ngay một lần: chỉ trả đúng 1 auto_rule, không kèm voice_unmute / set_nickname... (riêng câu dặn HAI '
+    'trường hợp khác điều kiện, vd "A nhắn có t thì xoá, còn có chữ xyz thì xoá hết bất kể ai", thì trả 2 auto_rule, cái nào cũng đủ '
+    'on / who / do của riêng nó, who của vế sau vẫn là người nhắn đã nói ở vế đầu). Viết PHẲNG '
     'như mọi action khác, vd {"type": "auto_rule", "on": ["voice_mute", "voice_deafen"], "who": "<id người ra lệnh>", "do": "undo"}. Tham số:\n'
     '  on: DANH SÁCH sự kiện cần canh, chỉ lấy trong: voice_mute (bị tắt mic), voice_deafen (bị tắt loa / tắt tiếng / tắt nghe), '
     'voice_move (bị kéo, chuyển sang voice khác), voice_join (vào một voice), voice_leave (rời hoặc bị đá khỏi voice), nick_change (bị đổi '
@@ -10879,7 +11033,14 @@ ADMIN_INTENT_PROMPT = (
     '  Mỗi câu dặn là MỘT việc dặn MỚI: trích on / who / do theo ĐÚNG chữ trong tin nhắn đang xét (nói "đổi tên" thì là nick_change, không '
     'phải mic); hội thoại và việc đã làm ghi phía dưới chỉ để hiểu ngữ cảnh, KHÔNG chép lại việc đã dặn lần trước.\n'
     '  channel: CHỈ ghi với voice_join / message khi người ta nói rõ kênh ("vào voice này", "ở kênh X"); sự kiện khác thì bỏ. word: (chỉ '
-    'message) chữ phải có trong tin. expire: BỎ TRỐNG trừ khi người ta nói ra thời hạn: nói số giờ / phút thì ghi số PHÚT; nói "mãi", '
+    'message) chữ phải có trong tin, ghi đúng chữ sẽ HIỆN trong tin đó. Người dặn chỉ TẢ loại tin của một bot khác (vd "mức độ yêu", '
+    '"kết quả ghét") thì KHÔNG chép cả cụm tả đó: ghi từ khoá ngắn kèm cách viết tiếng Anh, cách nhau bằng dấu | (có một trong số đó là '
+    'tính), vd "yêu|love", "ghét|hate"; người dặn đã nói sẵn chữ tiếng Anh ("hate") thì ghi chữ đó. '
+    'has: (chỉ message) tin phải NHẮC TỚI / TAG / có tên những người này thì mới tính ("có t trong đó", "tin nhắc tới X", "ghép t với '
+    'ai đó"): DANH SÁCH id hoặc tên, "t / tôi" = id người ra lệnh. unless: (chỉ message) hễ tin có nhắc tới những người này thì BỎ QUA, '
+    'không làm ("trừ ny t", "trừ khi có X", "bất kể ai" thì bỏ trống): DANH SÁCH id hoặc tên; người yêu của người ra lệnh thì ghi "ny t". '
+    'Người NHẮN tin (vd một bot khác như "koya nhắn ...") là who; người ĐƯỢC NHẮC trong tin là has / unless, KHÔNG nhét vào word. '
+    'expire: BỎ TRỐNG trừ khi người ta nói ra thời hạn: nói số giờ / phút thì ghi số PHÚT; nói "mãi", '
     '"luôn luôn", "tới khi t bảo thôi" thì "never"; nói "trong lúc t ngồi voice", "hết buổi voice" thì "voice".\n'
     '- cancel_auto_rule: thôi không tự làm việc đã dặn nữa ("thôi khỏi canh nữa", "bỏ luật đó đi", "ko cần mở lại mic nữa"). Tham số: which '
     '("all", số thứ tự, hoặc chữ tả việc đó như "mic", "tên").\n'
