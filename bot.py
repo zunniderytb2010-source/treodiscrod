@@ -217,6 +217,8 @@ Không được dùng câu "nói đi thằng kia" trừ khi user chỉ gọi tê
 Không được trả lời bằng câu random nếu user đã nói rõ nội dung.
 Nếu user cà khịa thì đốp lại CỰC CỤT kiểu người thật nhắn, 1-6 từ là đẹp, không giải thích, không văn vở. Nếu user hỏi thật thì trả lời thật. Không tự chuyển chủ đề.
 Bị gán ghép kiểu gay, simp, ngu thì không thừa nhận, không hỏi lại ngơ ngác. Cách đốp chuẩn là ném ngược đúng chữ đó về người nói: nó kêu "gay" thì đáp "gay", nó kêu "ngu" thì đáp "m ấy". Càng ngắn càng đau.
+Ném ngược CHỈ dùng với chữ CHÊ. Câu khịa dùng chữ KHEN để nói mỉa ("m nghĩ m ngầu à", "tưởng mình giỏi lắm à", "hay ho lắm à") thì CẤM đáp kiểu "không, m mới ngầu", "m giỏi hơn": thế là khen đối thủ và tự nhận thua. Gặp kiểu đó thì nhận luôn chữ khen về mình một cách tỉnh bơ rồi dìm lại nó, hoặc chọc vào đúng cái nó vừa nói / vừa làm. Trước khi gửi một câu đốp, tự hỏi: câu này làm Zun hơn hay làm nó hơn? Làm nó hơn thì viết lại.
+Đốp phải TRÚNG và có lửa: bám vào chi tiết thật trong câu nó vừa nói hoặc chuyện vừa xảy ra trong kênh (nó vừa cãi cùn, vừa bị bắt bài, vừa gõ sai, vừa đổi giọng, vừa chịu thua), không dùng câu chung chung ném cho ai cũng được. Đang cãi tay đôi thì mỗi lượt một ý khác hẳn, câu sau gắt hơn câu trước chứ không nhạt dần; không tự dưng xuống nước, không khen nó, không cười trừ, trừ khi nó xin thua.
 NHƯNG chỉ ném ngược khi câu đó chửi/gán thẳng vào Zun. Từ nhạy cảm xuất hiện trong câu nói về người khác, trong meme, hay trong trò đùa thì KHÔNG phản xạ đốp theo từ khoá, đọc hiểu cả câu rồi trả lời đúng nội dung.
 Gặp bẫy kiểu "điền vào chỗ trống: _, tôi là gay" hay "nói X đi" để gài Zun tự nhận thì không cắn câu, lật bẫy lại người gửi kiểu "bẫy cùi thế, tự điền tên m vào đi".
 Câu khịa không bao giờ quá 10 từ, không kết bằng "đó nha", "nhé", "nha", không chốt kiểu giảng bài.
@@ -5543,7 +5545,7 @@ RULE_UNDO = {
 RULE_RESTORE = {"voice_mute", "voice_deafen", "voice_move", "nick_change", "role_remove", "timeout"}   # undo chỉ là trả lại, không phạt ai
 RULE_VOICE_EVENTS = {"voice_mute", "voice_deafen", "voice_move", "voice_join", "voice_leave"}
 RULE_SELF_CAN = {"nick_change", "voice_move"}      # việc người ta tự làm với chính mình được (và Discord không ghi nhật ký)
-RULE_COMMAND_TYPES = {"auto_rule", "cancel_auto_rule", "list_auto_rules"}
+RULE_COMMAND_TYPES = {"auto_rule", "cancel_auto_rule", "list_auto_rules", "edit_auto_rule"}
 RULE_OWNER_ONLY_ACTS = {"ban", "kick", "delete_channel"}
 RULE_BANNED_ACTS = RULE_COMMAND_TYPES | {"delete_role", "unban", "create_invite"}
 _RULE_ECHO_OF = {
@@ -5626,8 +5628,11 @@ def rule_text(rule, guild):
         events += " có chữ " + " hoặc ".join(f'"{w}"' for w in _rule_words(rule, plain=True))
     if rule.get("has"):
         events += " có nhắc tới " + " hoặc ".join(_rule_person(guild, u) for u in rule["has"])
+    if rule.get("num"):
+        events += " mà con số trong tin " + _rule_num_text(rule["num"])
     if rule.get("not"):
-        events += " (trừ tin có " + " hoặc ".join(_rule_person(guild, u) for u in rule["not"]) + ")"
+        events += " (trừ tin có " + " hoặc ".join(_rule_person(guild, u) for u in rule["not"]) + (
+            " mà con số " + _rule_num_text(rule["xnum"]) if rule.get("xnum") else "") + ")"
     if rule.get("in"):
         channel = guild.get_channel(rule["in"]) if guild is not None else None
         events += f" ở {_chan_name(channel) if channel is not None else 'kênh đã chọn'}"
@@ -5653,6 +5658,7 @@ def _clean_rule(value):
     for name in ("has", "not"):
         listed = value.get(name)
         rule[name] = [int(u) for u in (listed if isinstance(listed, list) else []) if str(u).isdigit()][:5]
+    rule["num"], rule["xnum"] = _rule_num(value.get("num")), _rule_num(value.get("xnum"))
     if not (rule["id"] and rule["g"] and rule["by"] and rule["on"] and rule["do"]):
         return None
     return rule
@@ -6072,8 +6078,8 @@ RULE_REPLY_RULE = (
 
 async def rule_reply_line(message, prompt, done):
     """Câu Zun nói sau khi nhận / bỏ một việc dặn trước: giọng người nhưng không được rơi mất ý chính."""
-    plain = done.replace("nhớ việc dặn trước: ", "")
-    fallback = "nhớ rồi, " + plain if plain != done else done
+    plain = done.replace("nhớ việc dặn trước: ", "").replace("sửa việc dặn trước: ", "")
+    fallback = ("sửa rồi, " if done.startswith("sửa việc") else "nhớ rồi, ") + plain if plain != done else done
     # Câu chắc ăn cũng phải nói với đúng người: không gọi người đang nhắn bằng tên như kể về người thứ ba, không tự xưng "Zun".
     you, me = (RESPECTED[message.author.id][1], "tôi") if message.author.id in RESPECTED else ("m", "t")
     shown = plain_name(message.author.display_name)
@@ -6113,6 +6119,76 @@ def _rule_words(rule, plain=False):
     return words if plain else [w for w in (norm_vn(x) for x in words) if w]
 
 
+def _rule_num(value):
+    """Điều kiện về con số ghi trong tin ("trên 60%", ">= 60", "dưới 50") -> dạng gọn ">60" / ">=60" / "<50". '' = không có."""
+    if isinstance(value, dict):
+        value = f"{value.get('op') or ''} {value.get('value', value.get('v', value.get('n', '')))}"
+    raw = unicodedata.normalize("NFKC", str(value or "")).lower().replace(",", ".")
+    found = re.search(r"\d+(?:\.\d+)?", raw)
+    if not found:
+        return ""
+    flat = _admin_norm(raw)
+    if re.search(r"<=|≤|=<", raw) or re.search(r"tro xuong|nhieu nhat|toi da|cao nhat|\b(?:khong|ko|k) (?:qua|tren|vuot|hon)\b", flat):
+        op = "<="
+    elif re.search(r">=|≥|=>", raw) or re.search(r"tro len|it nhat|toi thieu|\b(?:khong|ko|k) duoi\b|\btu\b", flat):
+        op = ">="
+    elif "<" in raw or re.search(r"\b(?:duoi|thap hon|nho hon|be hon|it hon|kem|chua (?:toi|den|dat))\b", flat):
+        op = "<"
+    elif ">" in raw or re.search(r"\b(?:tren|hon|qua|vuot)\b", flat):
+        op = ">"
+    elif "=" in raw or re.search(r"\b(?:dung|bang)\b", flat):
+        op = "="
+    else:
+        op = ">="
+    return f"{op}{float(found.group(0)):g}"
+
+
+_RULE_NUM_FORM = re.compile(r"(>=|<=|>|<|=)(\d+(?:\.\d+)?)")
+_RULE_NUM_FLIP = {">": "<=", ">=": "<", "<": ">=", "<=": ">"}
+_RULE_NUM_SAID = re.compile(
+    r"(?i)(?:(?:không|ko|k)\s+)?(?:trên|dưới|từ|hơn|quá|vượt|ít nhất|tối thiểu|tối đa|nhiều nhất|cao nhất|đúng|bằng|>=|<=|=>|=<|>|<|≥|≤)"
+    r"\s*\d+(?:[.,]\d+)?\s*%?(?:\s*trở\s*(?:lên|xuống))?|\d+(?:[.,]\d+)?\s*%?\s*trở\s*(?:lên|xuống)|\d+(?:[.,]\d+)?\s*%"
+)
+
+
+def _rule_num_ok(value, cond):
+    """Con số trong tin có thoả điều kiện không. None = không biết (tin không có số, hoặc điều kiện hỏng)."""
+    form = _RULE_NUM_FORM.fullmatch(str(cond or ""))
+    if not form or value is None:
+        return None
+    n = float(form.group(2))
+    return {">": value > n, ">=": value >= n, "<": value < n, "<=": value <= n, "=": abs(value - n) < 1e-9}[form.group(1)]
+
+
+def _rule_num_text(cond):
+    form = _RULE_NUM_FORM.fullmatch(str(cond or ""))
+    if not form:
+        return str(cond or "")
+    n = form.group(2)
+    return {">": f"trên {n}%", ">=": f"từ {n}% trở lên", "<": f"dưới {n}%", "<=": f"từ {n}% trở xuống", "=": f"đúng {n}%"}[form.group(1)]
+
+
+def _rule_num_flip(cond):
+    form = _RULE_NUM_FORM.fullmatch(str(cond or ""))
+    return _RULE_NUM_FLIP[form.group(1)] + form.group(2) if form and form.group(1) in _RULE_NUM_FLIP else str(cond or "")
+
+
+def _rule_num_said(text):
+    """Điều kiện con số người ta GÕ RA trong câu ("phải trên 60%") -> ">60"; '' = câu không nói con số nào kiểu đó."""
+    found = _RULE_NUM_SAID.search(unicodedata.normalize("NFC", re.sub(r"<[@#][!&]?\d+>", " ", text or "")))
+    return _rule_num(found.group(0)) if found else ""
+
+
+def _msg_number(raw):
+    """Con số (ưu tiên số có dấu %) ghi trong một tin, vd "85% of Love" -> 85. Không có / không chắc thì None."""
+    text = re.sub(r"<[@#][!&]?\d+>|<a?:\w+:\d+>|https?://\S+", " ", raw or "")
+    pct = re.search(r"(\d{1,4}(?:[.,]\d+)?)\s*%", text)
+    if pct:
+        return float(pct.group(1).replace(",", "."))
+    nums = set(re.findall(r"(?<![\w.,])\d{1,4}(?:[.,]\d+)?(?![\w.,])", text))
+    return float(nums.pop().replace(",", ".")) if len(nums) == 1 else None
+
+
 def _msg_full_text(message):
     """Mọi chữ hiện ra trong một tin: nội dung, embed, và chữ trong thẻ kiểu mới của bot khác. Nhãn nút bấm KHÔNG tính (nút
     "Hate" nằm sẵn dưới mọi tin thì không có nghĩa tin đó nói về hate)."""
@@ -6149,10 +6225,11 @@ def _rule_names_in(guild, uid, flat):
 
 def _rule_msg_ok(rule, message, seen):
     """Tin này có khớp điều kiện về NỘI DUNG của việc dặn không: chữ phải có, người phải được nhắc tới, người hễ có thì bỏ qua."""
-    if not (rule.get("word") or rule.get("has") or rule.get("not")):
+    if not (rule.get("word") or rule.get("has") or rule.get("not") or rule.get("num")):
         return True
     if "text" not in seen:
         raw = _msg_full_text(message)
+        seen["num"] = _msg_number(raw)
         seen["text"] = norm_vn(raw)
         seen["flat"] = " ".join(unicodedata.normalize("NFKC", raw).lower().split())
         seen["ids"] = {m.id for m in getattr(message, "mentions", None) or []} | {int(x) for x in re.findall(r"<@!?(\d{1,21})>", raw)}
@@ -6166,8 +6243,12 @@ def _rule_msg_ok(rule, message, seen):
 
     if rule.get("has") and not any(there(u) for u in rule["has"]):
         return False
+    if rule.get("num") and not _rule_num_ok(seen["num"], rule["num"]):
+        return False                                   # phải thoả con số mới làm; tin không có số thì không làm
     if rule.get("not") and any(there(u) for u in rule["not"]):
-        return False
+        # Có người được chừa ra. Kèm điều kiện con số ("với nấm phải trên 60%") thì chỉ chừa khi số thoả; tin không có số thì cứ chừa.
+        if not rule.get("xnum") or _rule_num_ok(seen["num"], rule["xnum"]) is not False:
+            return False
     return True
 
 
@@ -6270,8 +6351,162 @@ def _rule_pick(mine, which):
     return hits or (list(mine) if len(mine) == 1 else [])
 
 
+_RULE_WORD_EN = {"yeu": "love", "thuong": "love", "ghet": "hate", "thu": "hate", "ban": "friend"}
+_rule_last_batch = {}                  # guild -> (mốc, [id các việc vừa dặn / vừa sửa]): câu "à thêm nữa ..." là nói về mấy việc này
+_RULE_AMEND_RE = re.compile(
+    r"^(?:a|o|ma|con|ak|uh|u|e)?\s*(?:them|sua|bo sung|chinh|doi lai)\b|\bthem nua\b|\ba ma\b|\bnho la\b|\brieng\b|\ba quen\b|\bquen mat\b"
+)
+_RULE_DEL_SAID = re.compile(r"\b(?:xoa|del|delete)\b")
+_RULE_KEEP_SAID = re.compile(r"\b(?:khong|ko|k|dung|khoi|hong|khum) (?:xoa|del)\b|\b(?:giu|de yen|tha|thi thoi|bo qua|chua ra|de lai)\b")
+_RULE_CLEAR_NAMES = {"num": "num", "unless_num": "xnum", "xnum": "xnum", "unless": "not", "not": "not", "except": "not", "has": "has", "word": "word"}
+
+
+def _rule_note_batch(guild_id, rule_id):
+    ts, ids = _rule_last_batch.get(guild_id, (0, []))
+    now = time.time()
+    _rule_last_batch[guild_id] = (now, list(dict.fromkeys((ids if now - ts < 20 else []) + [rule_id])))
+
+
+def _rule_recent(guild_id, pool):
+    """Mấy việc vừa dặn / vừa sửa gần nhất trong server (cùng một lượt dặn)."""
+    ts, ids = _rule_last_batch.get(guild_id, (0, []))
+    hits = [r for r in pool if r["id"] in ids] if time.time() - ts < 1800 else []
+    if not hits and pool:
+        newest = max(r["at"] for r in pool)
+        hits = [r for r in pool if newest - r["at"] <= 30]
+    return hits
+
+
+def _rule_said_person(message, uid, said):
+    """Câu đang nhắn có nói tới người này không: tag, gọi tên, hoặc "nấm / ny t / vợ t" với người yêu của boss."""
+    if any(m.id == uid for m in getattr(message, "mentions", None) or []):
+        return True
+    flat = " ".join(unicodedata.normalize("NFKC", getattr(message, "content", "") or "").lower().split())
+    if _rule_names_in(message.guild, uid, flat):
+        return True
+    return uid in (GIRLFRIEND_ID, GIRLFRIEND_ID2) and bool(re.search(r"\b(?:nam|ny|nguoi yeu|ghe t|bo t|vo (?:t|tao|toi|minh|boss))\b", said))
+
+
+def _rule_amend_guess(message, prompt):
+    """Câu nối tiếp thêm điều kiện con số vào việc vừa dặn mà AI không trích ra việc gì: 'à thêm nữa với nấm phải trên 60% nhé'."""
+    guild = getattr(message, "guild", None)
+    if guild is None or not can_command(message.author) or len((prompt or "").split()) > 30:
+        return None
+    pool = [r for r in auto_rules if r["g"] == guild.id and "message" in r["on"]]
+    if not pool or not _rule_num_said(prompt) or time.time() - _rule_last_batch.get(guild.id, (0, []))[0] > 1800:
+        return None
+    said = norm_vn(prompt or "")
+    if re.search(r"\d\s*(?:phut|p|tieng|h|gio|ngay|giay|s|tin|nguoi|ng|lan|k|tr|d)\b", said):
+        return None                                    # "mute nó trên 60 phút", "xoá hơn 50 tin": con số nói chuyện khác
+    return [{"type": "edit_auto_rule"}]
+
+
+async def _rule_edit(message, action, mine):
+    """Sửa / thêm điều kiện cho việc ĐÃ dặn: thêm người được chừa ra, thêm mức con số, đổi chữ, bỏ bớt điều kiện."""
+    global _people_dirty
+    guild = message.guild
+    said = norm_vn(getattr(message, "content", "") or "")
+    pool = [r for r in mine if "message" in r["on"]]
+    if not pool:
+        raise LookupError("chưa có việc dặn nào về tin nhắn để sửa điều kiện; phải dặn việc đó trước")
+    which = str(action.get("which") or "").strip()
+    picked = _rule_pick(pool, which) if which else []
+    cands = picked or pool
+    by_word = [r for r in cands if any(re.search(rf"(?<!\w){re.escape(w)}(?!\w)", said) for w in _rule_words(r))]
+    cands = by_word or cands
+    narrowed = bool(picked or by_word)
+    clear = action.get("clear") or action.get("remove") or []
+    clear = [clear] if isinstance(clear, str) else list(clear) if isinstance(clear, list) else []
+    if not re.search(r"\b(?:bo|thoi|khoi|go|huy|khong can|ko can|k can)\b", said):
+        clear = []
+    # Câu bảo BỎ điều kiện ("bỏ cái điều kiện 60% đi") thì con số trong câu là thứ cần bỏ, không phải mức mới.
+    spoken = "" if clear else _rule_num_said(getattr(message, "content", "") or "")
+    digit = bool(re.search(r"\d", said)) and not clear
+    num = _rule_num(action.get("num")) if digit else ""
+    xnum = _rule_num(action.get("unless_num") or action.get("xnum")) if digit else ""
+    deletes, keeps = bool(_RULE_DEL_SAID.search(said)), bool(_RULE_KEEP_SAID.search(said))
+    has, skip = [], []
+    try:
+        if _RULE_HAS_CUE.search(said):
+            has = await _rule_people(message, action.get("has") or action.get("mentions"), "phải có")
+        skip = await _rule_people(message, action.get("unless") or action.get("except") or action.get("not"), "trừ ra")
+        if not _RULE_NOT_CUE.search(said):
+            # Câu không có chữ "trừ / ngoại ...": chỉ nhận người mà câu đó THẬT SỰ gọi tên (model hay tự điền người của việc cũ).
+            skip = [u for u in skip if _rule_said_person(message, u, said)]
+    except LookupError:
+        if not (spoken or num or xnum):
+            raise
+    changed = []
+    named = {u for r in cands for u in r.get("not") or [] if _rule_said_person(message, u, said)}
+    if named and (spoken or num or xnum):
+        # "với nấm phải trên 60%": nấm đang là người được CHỪA RA -> mức con số gắn vào chỗ chừa đó. Con số lấy theo đúng chữ người
+        # ta gõ; câu nói kiểu "dưới 60% thì vẫn xoá" là tả lúc XOÁ nên mức để được chừa là phần ngược lại.
+        cond = (_rule_num_flip(spoken) if deletes and not keeps else spoken) if spoken else (xnum or num)
+        targets = [r for r in cands if set(r.get("not") or []) & named]
+        for rule in targets:
+            rule["xnum"] = cond
+        changed.append("xnum")
+        num = xnum = ""
+        has = [u for u in has if u not in named]
+        skip = [u for u in skip if u not in named]
+    elif narrowed:
+        targets = cands
+    else:
+        targets = [r for r in cands if set(r.get("not") or []) & set(skip) or set(r.get("has") or []) & set(has)] if (skip or has) else []
+        targets = targets or _rule_recent(guild.id, cands)
+        if skip and not has and any(r.get("not") for r in targets):
+            targets = [r for r in targets if r.get("not")]     # "trừ cả hiếu ra": thêm vào việc ĐANG có người được chừa
+    if not targets:
+        raise LookupError("chưa rõ sửa việc dặn nào, nói rõ là việc nào")
+    if not changed and spoken:
+        # Con số lấy theo ĐÚNG chữ người ta gõ (model hay ghi ngược chiều). Câu tả lúc để yên ("trên 60% thì thôi") thì mức để XOÁ
+        # là phần ngược lại; còn mức gắn với người được chừa ra thì ngược với thế.
+        if xnum and (skip or all(r.get("not") for r in targets)):
+            num, xnum = "", _rule_num_flip(spoken) if deletes and not keeps else spoken
+        else:
+            num, xnum = (_rule_num_flip(spoken) if keeps and not deletes else spoken), ""
+    if xnum and not skip and not all(r.get("not") for r in targets):
+        num, xnum = num or xnum, ""                    # không có ai được chừa ra thì mức đó là điều kiện để làm
+    for rule in targets:
+        if skip:
+            rule["not"] = list(dict.fromkeys((rule.get("not") or []) + skip))[:5]
+        if has:
+            rule["has"] = [u for u in dict.fromkeys((rule.get("has") or []) + has) if u != rule["who"]][:5]
+        if xnum and rule.get("not"):
+            rule["xnum"] = xnum
+        if num:
+            rule["num"] = num
+    changed += [name for name, value in (("not", skip), ("has", has), ("xnum", xnum), ("num", num)) if value]
+    word = action.get("word") or action.get("words") or ""
+    word = "|".join(str(w) for w in word) if isinstance(word, list) else str(word)
+    word = "|".join(dict.fromkeys(w.strip() for w in word.split("|") if w.strip()))[:60]
+    if word and re.search(r"\b(?:chu|tu|cau)\b|[\"“”'`]", said + (getattr(message, "content", "") or "")):
+        for rule in targets:
+            rule["word"] = word
+        changed.append("word")
+    if clear:
+        for raw_name in clear:
+            field = _RULE_CLEAR_NAMES.get(str(raw_name).strip().lower())
+            for rule in targets if field else ():
+                if field == "num" and not rule.get("num") and rule.get("xnum"):
+                    field = "xnum"                     # "bỏ điều kiện 60% đi": con số đang nằm ở chỗ chừa ra
+                if field == "word" and not (rule["who"] or rule.get("in") or rule.get("has")):
+                    continue                           # bỏ chữ thì thành canh mọi tin của mọi người: không nhận
+                rule[field] = [] if field in ("not", "has") else ""
+                if field == "not":
+                    rule["xnum"] = ""
+                changed.append(field)
+    if not changed:
+        raise LookupError("chưa rõ muốn sửa gì ở việc đã dặn: nói rõ thêm điều kiện gì, với ai, mức bao nhiêu")
+    _people_dirty = True
+    for rule in targets:
+        _rule_note_batch(guild.id, rule["id"])
+        log.info("Sửa việc dặn #%s (%s): %s", rule["id"], ", ".join(dict.fromkeys(changed)), rule_text(rule, guild))
+    return "✅ đã sửa việc dặn trước: " + "; ".join(rule_text(r, guild) for r in targets)
+
+
 async def _rule_command(message, action, a_type):
-    """Dặn một việc mới / bỏ việc đã dặn / kể các việc đang dặn."""
+    """Dặn một việc mới / bỏ việc đã dặn / kể các việc đang dặn / sửa việc đã dặn."""
     global _people_dirty
     guild, author = message.guild, message.author
     in_guild = [r for r in auto_rules if r["g"] == guild.id]
@@ -6297,6 +6532,15 @@ async def _rule_command(message, action, a_type):
             names = ", ".join(dict.fromkeys(_rule_person(guild, r["who"]) if r["who"] else "mọi người" for r in picked))
             return f"✅ đã thôi canh xoá tin của {names}: từ giờ {names} nhắn thì Zun KHÔNG xoá nữa, để yên"
         return "✅ đã thôi không tự làm nữa: " + "; ".join(rule_text(r, guild).split(";")[0] for r in picked)
+    if a_type == "edit_auto_rule":
+        return await _rule_edit(message, action, mine)
+    editable = [r for r in mine if "message" in r["on"]]
+    said_now = norm_vn(getattr(message, "content", "") or "")
+    if (editable and _RULE_AMEND_RE.search(said_now) and not re.search(r"\bthi\b", said_now)
+            and time.time() - _rule_last_batch.get(guild.id, (0, []))[0] < 1800):
+        # "à thêm nữa ..." ngay sau khi vừa dặn: là sửa việc vừa dặn, không phải dặn thêm một việc mới (model hay chép lại việc cũ).
+        log.info("Việc dặn: câu nối tiếp %r là sửa việc vừa dặn, không tạo việc mới", said_now[:60])
+        return await _rule_edit(message, action, mine)
 
     events = action.get("on")
     events = [events] if isinstance(events, str) else list(events or [])
@@ -6312,6 +6556,10 @@ async def _rule_command(message, action, a_type):
     do = action.get("do")
     if isinstance(do, dict):
         do = [do]
+    if isinstance(do, str) and do.strip() and _admin_norm(do) not in _RULE_UNDO_WORDS:
+        do = [do]                                    # model viết "do": "delete_trigger" thay vì danh sách
+    if isinstance(do, list):
+        do = [{"type": a.strip()} if isinstance(a, str) and a.strip() else a for a in do]
     if isinstance(do, list) and any(
         _admin_norm(str(a.get("type") if isinstance(a, dict) else a)) in _RULE_UNDO_WORDS for a in do
     ):
@@ -6323,6 +6571,11 @@ async def _rule_command(message, action, a_type):
         # Model nhỏ đôi khi chép lại việc dặn lần trước: sự kiện nào không có chữ nào trong câu đang nhắn nhắc tới thì bỏ.
         events = [e for e in events if _RULE_EVENT_WORDS[e].search(said)]
         if not events:
+            if editable and (_rule_num_said(getattr(message, "content", "") or "") or any(
+                    action.get(k) for k in ("num", "unless_num", "has", "unless", "except", "mentions"))):
+                # Câu không tả chuyện gì xảy ra mà chỉ nói thêm điều kiện: là sửa việc đã dặn.
+                log.info("Việc dặn: câu %r không tả sự kiện nào, coi là sửa việc đã dặn", said[:60])
+                return await _rule_edit(message, action, mine)
             raise LookupError("chưa chắc là cần canh chuyện gì, nói lại rõ hơn: chuyện gì xảy ra với ai thì Zun làm gì")
     if who_text in ("any", "anyone", "ai", "bat ky ai", "bat cu ai", "ai cung vay") or _admin_is_everyone(raw_who):
         who = 0
@@ -6384,6 +6637,13 @@ async def _rule_command(message, action, a_type):
         if _RULE_NOT_CUE.search(said) or len(said.split()) < 3:
             skip = await _rule_people(message, action.get("unless") or action.get("except") or action.get("not"), "trừ ra")
         has = [u for u in has if u != who]            # người nhắn không tự nhắc tới chính mình
+    num = xnum = ""
+    if "message" in events and re.search(r"\d", said):   # con số cũng chỉ nhận khi câu dặn có nói ra
+        num = _rule_num(action.get("num"))
+        xnum = _rule_num(action.get("unless_num") or action.get("xnum")) if skip else ""
+        typed = _rule_num_said(getattr(message, "content", "") or "")
+        if num and typed and num == _rule_num_flip(typed) and _RULE_DEL_SAID.search(said) and not _RULE_KEEP_SAID.search(said):
+            num = typed                                # model ghi ngược chiều so với chữ người ta gõ ("trên 50% mới xoá" mà ra "<=50")
     only = None
     if action.get("channel") and set(events) <= {"voice_join", "message"}:     # chuyện xảy ra với một người thì không kén kênh
         only = _admin_find_channel(guild, action.get("channel")) or _admin_pick_channel(
@@ -6409,7 +6669,8 @@ async def _rule_command(message, action, a_type):
         exp, until = "never", 0
     same = next((r for r in in_guild if r["by"] == author.id and r["on"] == events and r["who"] == who and r["do"] == do
                  and r["word"] == word and r["in"] == getattr(only, "id", 0)
-                 and (r.get("has") or []) == has and (r.get("not") or []) == skip), None)
+                 and (r.get("has") or []) == has and (r.get("not") or []) == skip
+                 and (r.get("num") or "") == num and (r.get("xnum") or "") == xnum), None)
     if same is None:
         if len([r for r in in_guild if r["by"] == author.id]) >= RULE_MAX_PER_USER or len(in_guild) >= RULE_MAX_PER_GUILD:
             raise LookupError("đang dặn Zun nhiều việc quá rồi, bỏ bớt việc cũ đi đã")
@@ -6417,8 +6678,9 @@ async def _rule_command(message, action, a_type):
         auto_rules.append(same)
     same.update({
         "ch": message.channel.id, "on": events, "who": who, "in": getattr(only, "id", 0), "word": word, "has": has, "not": skip, "do": do,
-        "exp": exp, "until": until, "left": 0 if (exp != "voice" or in_voice) else now,
+        "num": num, "xnum": xnum, "exp": exp, "until": until, "left": 0 if (exp != "voice" or in_voice) else now,
     })
+    _rule_note_batch(guild.id, same["id"])
     _people_dirty = True
     notes = []
     caught = await _rule_catch_up(same, guild)
@@ -6443,6 +6705,15 @@ async def _rule_command(message, action, a_type):
         if here_perms is not None and not here_perms.manage_messages:
             notes.append("NHƯNG Zun đang thiếu quyền Quản lý tin nhắn ở kênh này nên chưa xoá được, cần cấp quyền này cho Zun")
     watched = guild.get_member(who) if who else None
+    if word and watched is not None and watched.bot:
+        # Bot khác thường viết tiếng Anh: người dặn tả "mức độ yêu" thì tin thật ghi "Love". Thêm sẵn cách viết đó.
+        parts = word.split("|")
+        for token in norm_vn(word).replace("|", " ").split():
+            extra = _RULE_WORD_EN.get(token)
+            if extra and extra not in [norm_vn(p) for p in parts] and len("|".join(parts + [extra])) <= 60:
+                parts.append(extra)
+        if len(parts) > len(word.split("|")):
+            same["word"] = word = "|".join(parts)
     if word and watched is not None and watched.bot and hasattr(message.channel, "history"):
         # Canh chữ trong tin của một BOT khác: đối chiếu với mấy tin gần đây của nó, chữ không khớp tin nào thì nói luôn cho người dặn.
         try:
@@ -9407,7 +9678,8 @@ async def ai_chat(gid, key, prompt, extra_context="", user_name="", image_blocks
     recent_context = build_channel_context(channel_id)
     chat_rule = (
         "Đọc kỹ tin nhắn gần đây và câu user vừa nói. Trả lời đúng câu đó. "
-        "Nếu user chỉ đang cà khịa thì đốp lại cực cụt vài từ, ném ngược lại người nói, "
+        "Nếu user chỉ đang cà khịa thì đốp lại cực cụt vài từ, ném ngược lại người nói (chỉ ném ngược chữ CHÊ; nó dùng chữ khen "
+        "để nói mỉa thì nhận chữ đó về mình rồi dìm lại nó, CẤM khen ngược nó), câu đốp phải bám vào đúng điều nó vừa nói, "
         "không thừa nhận nhãn user gán, không giải thích dài. "
         "Nếu user hỏi thật thì trả lời thật. "
         "Không tự chuyển chủ đề. Không dùng câu greeting khi user đã nói nội dung. "
@@ -9834,6 +10106,23 @@ async def ai_chat(gid, key, prompt, extra_context="", user_name="", image_blocks
                 cleaned = refix
             else:
                 cleaned = re.sub(r"\s+", " ", _CJK_RE.sub("", cleaned)).strip()
+        handed = "" if (is_girlfriend or is_respected or is_vip_chat) else praises_rival(prompt, cleaned)
+        if handed:
+            # Đốp kiểu "không, m mới ngầu": vừa khen đối thủ vừa tự nhận thua. Bắt viết lại một lần.
+            log.info("Câu đốp trao chữ %r cho đối thủ (%r), bắt viết lại", handed, cleaned[:80])
+            try:
+                redo = strip_meta_reasoning(await _claude(messages + [
+                    {"role": "assistant", "content": cleaned},
+                    {"role": "user", "content": (
+                        f"Câu trên vừa KHEN ngược người đang khịa Zun (trao luôn chữ \"{handed}\" cho nó), thế là tự nhận thua. Viết LẠI "
+                        "đúng 1 câu đốp cụt, tỉnh bơ, đúng xưng hô: nhận chữ đó về mình hoặc dìm lại nó bằng chính điều nó vừa nói, "
+                        "tuyệt đối không khen nó. Chỉ xuất câu đó."
+                    )},
+                ], CHAT_MAX_TOKENS, 0.8, 0, zai_model=ZAI_CHAT_MODEL))
+            except Exception:
+                redo = ""
+            if redo and not looks_like_meta(redo) and not praises_rival(prompt, redo):
+                cleaned = redo
         answer = cleaned or (gf_greeting() if is_girlfriend else random.choice(["gì v", "sao", "hử", "nói lẹ", "j đó"]))
 
     answer = ensure_code_fenced(answer, prompt) if code_mode else answer
@@ -9999,6 +10288,22 @@ def quick_reply_choices(prompt, soft=False):
     if re.fullmatch(r"noi di thang kia", plain):
         return ["m hỏi đi chứ t có đọc não đâu", "hỏi đi t có đọc được não m đâu"]
     return None
+
+
+_RIVAL_PRAISE_RE = re.compile(
+    r"(?i)(?<!\w)(?:m|mày|mầy|mi|bro|ông|bà|bạn|chú|cậu)\s+(?:thì\s+)?(?:mới\s+là|mới|là)\s+(?:\w+\s+){0,2}?"
+    r"(ngầu|giỏi|đẹp|pro|xịn|đỉnh|khôn|thông minh|hay|chất|cool|oách|bá|trùm|đẹp trai|xinh|nhất)(?!\w)"
+    r"|(?<!\w)(?:m|mày|mầy|mi)\s+(ngầu|giỏi|đẹp|pro|xịn|đỉnh|khôn|chất|cool|oách|bá)\s+hơn(?!\w)"
+)
+
+
+def praises_rival(prompt, answer):
+    """Câu đốp trao luôn chữ khen trong câu khịa cho đối thủ ("m nghĩ m ngầu à" -> "không, m mới ngầu"). Trả chữ đó, hoặc ''."""
+    found = _RIVAL_PRAISE_RE.search(answer or "")
+    if not found or len((answer or "").split()) > 12:
+        return ""
+    word = (found.group(1) or found.group(2) or "").lower()
+    return word if word and norm_vn(word) in norm_vn(prompt or "") else ""
 
 
 def is_short_insult(prompt):
@@ -11053,10 +11358,18 @@ ADMIN_INTENT_PROMPT = (
     'ai đó"): DANH SÁCH id hoặc tên, "t / tôi" = id người ra lệnh. unless: (chỉ message) hễ tin có nhắc tới những người này thì BỎ QUA, '
     'không làm ("trừ ny t", "trừ khi có X", "bất kể ai" thì bỏ trống): DANH SÁCH id hoặc tên; người yêu của người ra lệnh thì ghi "ny t". '
     'Người NHẮN tin (vd một bot khác như "koya nhắn ...") là who; người ĐƯỢC NHẮC trong tin là has / unless, KHÔNG nhét vào word. '
+    'num: (chỉ message) CON SỐ / phần trăm ghi trong tin phải thoả mức này thì mới làm, viết gọn ">60", ">=60", "<50", "<=50" ("trên 60% '
+    'mới xoá" -> ">60"). unless_num: đi kèm unless, người đó chỉ được chừa ra khi con số trong tin thoả mức này ("trừ ny t nếu trên 60%" '
+    '-> unless ["ny t"], unless_num ">60"). '
     'expire: BỎ TRỐNG trừ khi người ta nói ra thời hạn: nói số giờ / phút thì ghi số PHÚT; nói "mãi", '
     '"luôn luôn", "tới khi t bảo thôi" thì "never"; nói "trong lúc t ngồi voice", "hết buổi voice" thì "voice".\n'
     '- cancel_auto_rule: thôi không tự làm việc đã dặn nữa ("thôi khỏi canh nữa", "bỏ luật đó đi", "ko cần mở lại mic nữa"). Tham số: which '
     '("all", số thứ tự, hoặc chữ tả việc đó như "mic", "tên").\n'
+    '- edit_auto_rule: SỬA / THÊM / BỎ điều kiện của việc ĐÃ dặn, thường là câu nối tiếp ngay sau khi vừa dặn ("à thêm nữa với nấm phải '
+    'trên 60% nhé", "à mà trừ cả hiếu ra", "riêng hate thì dưới 30% mới xoá", "bỏ cái điều kiện 60% đi"). Mấy câu này KHÔNG phải auto_rule '
+    'mới, KHÔNG chép lại việc cũ. Tham số, chỉ ghi cái câu đó nói tới: which (số thứ tự hoặc chữ tả việc đó; bỏ trống = việc vừa dặn), has, '
+    'unless, num, unless_num, word (ý như ở auto_rule), clear (DANH SÁCH điều kiện cần bỏ: "num", "unless_num", "unless", "has", "word"). '
+    '"với X phải trên N%" mà X đang là người được chừa ra thì là unless ["X"], unless_num ">N".\n'
     '- list_auto_rules: hỏi đang dặn bot những việc tự động gì ("m đang canh gì cho t", "mấy việc t dặn m").\n'
     'ĐẠI TỪ trong lời người ra lệnh: "m", "mày", "bot", "zun", "bản thân m", "chính m" = BOT ZUN; '
     '"t", "tao", "tôi", "mình" (và "anh", "em" khi họ tự xưng) = CHÍNH NGƯỜI RA LỆNH. Với bot, người ra lệnh và người được TAG thì '
@@ -13015,6 +13328,12 @@ async def parse_owner_admin_actions(message, prompt, ref=None, pending=None):
         )
     # Việc vừa làm ở KÊNH KHÁC của server (ra lệnh ở chat voice rồi sang chat chung nói tiếp "mở lại đi").
     guild = message.guild
+    rules_now = [] if standing or not can_command(message.author) else [r for r in auto_rules if r["g"] == guild.id][-6:]
+    if rules_now:
+        context += (
+            "\nViệc ĐANG được dặn trước cho Zun ở server này (để hiểu câu sửa / thêm điều kiện / bỏ việc đã dặn; KHÔNG chép lại thành "
+            "auto_rule mới):\n" + "\n".join(f"{i}. {rule_text(r, guild).split(';')[0][:220]}" for i, r in enumerate(rules_now, 1))
+        )
     cutoff = time.time() + 1 if standing else time.time() - 1800
     get_channel = getattr(guild, "get_channel", None) or (lambda _cid: None)
     elsewhere = sorted(
@@ -13089,6 +13408,11 @@ async def parse_owner_admin_actions(message, prompt, ref=None, pending=None):
         if quick:
             log.info("Admin parse: AI không trích ra việc, câu 'gửi vào kênh X: ...' tự trích thẳng")
             actions, to_bot = quick, True
+    if not actions and not pending:
+        amend = _rule_amend_guess(message, prompt)
+        if amend:
+            log.info("Admin parse: AI không trích ra việc, câu thêm mức con số vào việc vừa dặn tự trích thẳng")
+            actions, to_bot = amend, True
     if not actions and not pending and _admin_looks_like_order(message, prompt):
         # Model đọc lệnh lúc được lúc không ("gửi vào kênh thông báo: ..." có hôm ra 0 việc): câu rõ là sai bảo thì đọc lại 1 lần.
         try:
