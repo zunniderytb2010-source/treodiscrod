@@ -2,6 +2,7 @@ import ast
 import asyncio
 import base64
 import datetime
+import difflib
 import gzip
 import html
 import operator
@@ -816,6 +817,7 @@ def _clean_person(value):
         "call": _clean_short(value.get("call"), 20),
         "self": _clean_short(value.get("self"), 20),
         "locked": bool(value.get("locked")),
+        "lock_src": _clean_short(value.get("lock_src"), 8),   # "ask" = chính họ yêu cầu rõ, "hand" = đặt tay bằng /xungho
         "facts": facts[:PEOPLE_MAX_FACTS],
         "last": _clean_short(value.get("last"), 200),
         "hist": hist[-PEOPLE_HISTORY:],
@@ -1010,6 +1012,8 @@ NAME_NOT = frozenset(
     "papa daddy bạn người thằng con đứa".split()
 )
 NAME_BAD = frozenset("chó lồn lon cặc cac buồi đĩ địt dit đụ ngu dm đm vcl cc óc cứt đần khùng điên gay les".split())
+# "đổi tên t thành X", "đặt biệt danh t là Y": nhờ đổi biệt danh trong server, KHÔNG phải khai tên thật.
+_RENAME_ASK_RE = re.compile(r"(?i)(?<!\w)(?:đổi|doi|đặt|dat|sửa|sua|chỉnh|thay|set)\s+(?:lại\s+)?(?:cái\s+)?(?:tên|ten|biệt danh|nick|name)(?!\w)")
 
 
 def pick_person_name(tail, owner_id=0):
@@ -1076,6 +1080,8 @@ def learn_names_from_message(message, raw):
                 return
         return
     text = re.sub(r"\s+", " ", re.sub(r"<@!?\d+>", " ", raw)).strip()
+    if _RENAME_ASK_RE.search(text):
+        return
     for pattern in SELF_NAME_RES:
         match = pattern.search(text)
         if not match:
@@ -1113,6 +1119,8 @@ def learn_names_from_log():
             if (entry.get("r") or "").lower() not in me_names and not any(f"@{name}" in low for name in me_names):
                 continue
             clean = re.sub(r"\s+", " ", re.sub(r"@\S+", " ", text)).strip()
+            if _RENAME_ASK_RE.search(clean):
+                continue
             for pattern in SELF_NAME_RES:
                 match = pattern.search(clean)
                 name = pick_person_name(match.group(1), uid) if match else ""
@@ -1292,8 +1300,10 @@ def addressing_rule(user_id):
     record = get_person(user_id, create=False)
     if record is None or not (record["call"] or record["self"]):
         return ""
-    if user_id == OWNER_ID and not record.get("locked"):
-        return ""  # với boss mặc định t – m; chỉ đổi khi chính boss yêu cầu rõ (AI tự đoán thì hay trôi sang tui – bạn, anh – em)
+    if user_id == OWNER_ID and not (record.get("locked") and record.get("lock_src")):
+        # Với boss mặc định t – m; chỉ đổi khi chính boss yêu cầu rõ hoặc đặt tay (AI tự đoán thì hay trôi sang tui – bạn, anh – em).
+        # Bản ghi khoá kiểu cũ (không rõ do đâu) cũng không tính: từng khoá nhầm "bạn – tui" chỉ vì boss chửi cách xưng hô.
+        return ""
     zun_self = record["self"] or "t"
     call = record["call"] or "m"
     if call_is_other_name(user_id, call):
@@ -1307,6 +1317,37 @@ def addressing_rule(user_id):
             if call.strip().lower() in ELDER_CALLS else "Giọng vẫn là Zun: lầy, ngắn, không sến."
         )
     )
+
+
+_OWNER_ADDR_ASK_RE = re.compile(
+    r"(?i)(?<!\w)(?:gọi|kêu|goi|keu)\s+(?:t|tao|tôi|toi|tui|mình|anh|bố)\s+(?:là|bằng|la|bang)\s+\S+"
+    r"|(?<!\w)(?:xưng|xung)\s+(?:là\s+|bằng\s+)?(?:em|e|anh|tui|tôi|tớ|mình|con|cháu|t|tao)(?!\w)"
+)
+_OWNER_ADDR_COMPLAIN_RE = re.compile(
+    r"(?i)(?:ai cho|sao lại|sao m|sao mày|đừng|dung|cấm|láo|hỗn|mất dạy|kiểu (?:thế|gì|j)|ai dạy)[^.!?\n]{0,40}?(?:xưng|xung|gọi|goi|kêu)"
+    r"|(?:xưng|xung|gọi|goi)[^.!?\n]{0,40}(?:láo|hỗn|kiểu thế|kiểu gì|kiểu j|mất dạy)"
+)
+
+
+OWNER_ADDR_SORRY_NOTE = (
+    "[Boss đang KHÓ CHỊU vì cách Zun vừa xưng hô / gọi boss. Zun sai: nhận lỗi gọn 1 câu và từ câu này xưng \"t\", gọi boss là "
+    "\"m\" (hoặc \"boss\") như mặc định. CẤM cãi, CẤM cà khịa lại, CẤM kiểu 't thích thế', CẤM xưng em / tui / mình, CẤM gọi "
+    "boss là bạn / anh / ông.]"
+)
+
+
+def _owner_addressing(transcript):
+    """Boss nói gì về xưng hô trong đoạn chat: "ask" = bảo rõ gọi / xưng thế nào, "complain" = chê, chửi cách Zun xưng hô, "" = không nhắc."""
+    found = ""
+    for item in transcript or ():
+        text = item.get("content") if isinstance(item, dict) else None
+        if not isinstance(text, str) or item.get("role") != "user":
+            continue
+        if _OWNER_ADDR_ASK_RE.search(_OWNER_ADDR_COMPLAIN_RE.sub(" ", text)):
+            found = "ask"                            # "đừng gọi t là bạn, gọi t là anh": phần sau là yêu cầu rõ
+        elif _OWNER_ADDR_COMPLAIN_RE.search(text):
+            found = found or "complain"
+    return found
 
 
 def about_people_context(user_ids, skip_id=None):
@@ -1417,6 +1458,14 @@ async def _update_person_memory(uid, transcript):
         # Người ta YÊU CẦU RÕ cách xưng hô thì làm theo và KHOÁ lại, AI không tự đoán đổi nữa
         # (chỉ đổi khi họ yêu cầu lần khác hoặc dùng /xungho). Không yêu cầu thì mới được tự nhận.
         explicit = data.get("explicit") is True
+        if int(uid) == OWNER_ID:
+            said = _owner_addressing(transcript)
+            if explicit and said != "ask":
+                explicit = False                     # boss không hề bảo gọi / xưng thế nào: AI tự suy ra thì bỏ
+            if said == "complain" and record.get("lock_src") != "hand":
+                # Boss chê / chửi cách xưng hô ("ai cho m xưng hô kiểu thế"): về lại mặc định t – m, không tự chế cặp khác.
+                record["call"], record["self"], record["locked"], record["lock_src"] = "", "", False, ""
+                log.info("Boss chê cách xưng hô: trả về mặc định t – m")
         if explicit:
             record["boss"] = False                   # chính họ yêu cầu thì theo ý họ, hơn cả cách boss gọi
         if explicit or not (record["locked"] or record["boss"] or int(uid) == OWNER_ID):
@@ -1429,6 +1478,7 @@ async def _update_person_memory(uid, transcript):
                     record[field] = value
             if explicit:
                 record["locked"] = bool(record["call"] or record["self"])
+                record["lock_src"] = "ask" if record["locked"] else ""
         _people_dirty = True
         log.info("Ghi nhớ về %s: %s ý, xưng hô %s/%s%s", record["name"], len(record["facts"]),
                  record["self"] or "t", record["call"] or "m", " (khoá theo yêu cầu)" if record["locked"] else "")
@@ -1879,7 +1929,8 @@ SERVER_QUESTION_RE = re.compile(
     r"\b(?:server|sever|sv|kenh|channel|role|vai tro|thanh vien|member|mem|admin|mod|chu server|owner|boost"
     r"|bao nhieu nguoi|may nguoi|dong nguoi|voice|emoji|moi vao|vua vao|ai vao|ai roi|ai out|vao server"
     r"|nhan nhieu nhat|chat nhieu nhat|hoat dong|soi noi|nhon nhip|noi quy|nhan lan cuoi|lan cuoi nhan"
-    r"|nhan luc nao|nhan khi nao|onl luc nao|danh muc|bot nao|may con bot|tao (?:ngay|khi|luc) nao)\b"
+    r"|nhan luc nao|nhan khi nao|onl luc nao|danh muc|bot nao|may con bot|tao (?:ngay|khi|luc) nao"
+    r"|quyen gi|nhung quyen|quyen nao|quyen han|bao nhieu tin|may tin|dem (?:xem|so|tin)|(?:tin(?: nhan)?|nhan|chat) dau tien)\b"
 )
 
 
@@ -1922,8 +1973,23 @@ def _visible_checker(guild, member, here):
     return check
 
 
+_BOT_PERM_VN = (
+    ("administrator", "toàn quyền quản trị"), ("manage_guild", "quản lý server"), ("manage_channels", "tạo / sửa / xoá kênh"),
+    ("manage_roles", "tạo / sửa / gắn role"), ("manage_messages", "xoá và ghim tin nhắn của người khác"),
+    ("manage_nicknames", "đổi biệt danh người khác"), ("moderate_members", "cho im (timeout)"), ("kick_members", "kick"),
+    ("ban_members", "ban"), ("move_members", "kéo / đá người trong voice"), ("mute_members", "tắt mic người khác"),
+    ("deafen_members", "tắt loa người khác"), ("view_audit_log", "xem nhật ký server"), ("read_message_history", "đọc tin cũ"),
+)
+
+
+def _shown_with_real(member):
+    shown = plain_name(member.display_name)
+    real = (people_memory.get(str(member.id)) or {}).get("real") or ""
+    return f"{shown} (tên thật {real})" if real and norm_vn(real) != norm_vn(shown) else shown
+
+
 def _member_line(guild, member, entries):
-    parts = [plain_name(member.display_name)]
+    parts = [_shown_with_real(member)]
     if getattr(member, "joined_at", None):
         parts.append(f"vào server {member.joined_at.astimezone(VN_TZ).strftime('%d/%m/%Y')}")
     parts.append(f"tạo acc {member.created_at.astimezone(VN_TZ).strftime('%d/%m/%Y')}")
@@ -1936,7 +2002,56 @@ def _member_line(guild, member, entries):
     last = next((e for e in reversed(entries) if e.get("u") == member.id and e["k"] == "m"), None)
     if last:
         parts.append(f"tin gần nhất {_hm(last['t'])} ở #{last.get('cn', '?')}")
+    day_start = _vn(time.time()).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+    count = sum(1 for e in entries if e.get("u") == member.id and e["k"] == "m" and e["t"] >= day_start)
+    parts.append(f"hôm nay đã nhắn {count} tin (đếm trong phần Zun theo dõi được)")
     return "- " + "; ".join(parts)
+
+
+_FIRST_MSG_RE = re.compile(r"\b(?:tin(?: nhan)?|nhan|chat|cau) dau tien\b|\bai (?:la nguoi )?(?:nhan|chat) dau tien\b|\bfirst message\b")
+
+
+async def first_message_note(message, prompt, previous=""):
+    """Hỏi 'tin nhắn đầu tiên trong server / kênh này là của ai': Zun tự lục lịch sử kênh rồi đưa kết quả thật cho câu trả lời."""
+    guild = message.guild
+    if guild is None or not prompt:
+        return ""
+    plain = norm_vn(prompt)
+    if not _FIRST_MSG_RE.search(plain):
+        follow = len(plain) <= 30 and re.search(r"\b(?:tim|luc|kiem|xem|coi|tra)\b", plain)
+        if not (follow and previous and _FIRST_MSG_RE.search(norm_vn(previous))):
+            return ""
+        plain = norm_vn(previous)                    # "m tìm xem" ngay sau câu hỏi về tin đầu tiên
+    here_only = bool(re.search(r"\b(?:kenh nay|o day|trong nay|chat nay)\b", plain))
+    visible = _visible_checker(guild, message.author, message.channel)
+    channels = [message.channel] if here_only else [c for c in guild.text_channels if visible(c.id)][:25]
+
+    async def oldest(channel):
+        try:
+            async for item in channel.history(limit=1, oldest_first=True):
+                return item
+        except Exception:
+            return None
+        return None
+
+    try:
+        found = await asyncio.wait_for(asyncio.gather(*(oldest(c) for c in channels)), timeout=12)
+    except asyncio.TimeoutError:
+        found = []
+    found = [item for item in found if item is not None]
+    if not found:
+        return ("[Zun vừa thử lục tin nhắn đầu tiên mà KHÔNG đọc được lịch sử kênh nào (chưa có quyền đọc tin cũ, hoặc Discord "
+                "trả chậm). Nói thật 1 câu đúng như vậy, không bịa ra ai nhắn.]")
+    first = min(found, key=lambda item: item.created_at)
+    when = first.created_at.astimezone(VN_TZ).strftime("%d/%m/%Y %H:%M")
+    text = re.sub(r"\s+", " ", first.content or "").strip()[:160] or "(không có chữ: ảnh, tệp hoặc tin hệ thống)"
+    scope = "kênh này" if here_only else "server (xét các kênh chat còn tồn tại mà người hỏi xem được)"
+    log.info("Lục tin đầu tiên cho %s: %s kênh -> #%s %s", message.author, len(channels), getattr(first.channel, "name", "?"), when)
+    return (
+        f"[Zun vừa TỰ LỤC lịch sử kênh, đây là kết quả THẬT] Tin nhắn cũ nhất còn lại trong {scope}: của "
+        f"{plain_name(first.author.display_name)}, lúc {when} giờ VN, ở kênh #{getattr(first.channel, 'name', '?')}, nội dung: "
+        f"\"{text}\". Trả lời ngắn đúng theo số liệu này (ai nhắn, hôm nào, nhắn gì). CẤM nói là không đọc được lịch sử.]"
+    )
 
 
 def server_info_block(guild, viewer, here, prompt, mentions=()):
@@ -1981,6 +2096,31 @@ def server_info_block(guild, viewer, here, prompt, mentions=()):
             lines.append("Role (cao xuống thấp): " + ", ".join(f"{r.name} ({len(r.members)})" for r in roles))
         else:
             lines.append("Role (cao xuống thấp): " + ", ".join(r.name for r in roles))
+    word_plain = re.sub(r"[^a-z0-9]+", " ", plain)
+    asked_roles = []
+    for role in reversed(guild.roles[1:]):
+        role_n = re.sub(r"[^a-z0-9]+", " ", norm_vn(role.name)).strip()
+        if not getattr(role, "managed", False) and len(role_n) >= 2 and f" {role_n} " in f" {word_plain} ":
+            asked_roles.append(role)
+    for role in asked_roles[:4]:
+        holders = list(getattr(role, "members", None) or [])
+        lines.append(
+            f'Những người ĐANG MANG role "{role.name}" (đủ {len(holders)} người): '
+            + (", ".join(_shown_with_real(m) for m in holders[:25]) or "chưa ai mang role này")
+        )
+    if re.search(r"\bquyen\b", plain) and re.search(r"\b(?:m|may|zun|bot)\b", plain):
+        try:
+            me = guild.me
+            perms = me.guild_permissions
+            have = [vn for field, vn in _BOT_PERM_VN if getattr(perms, field, False)]
+            miss = [vn for field, vn in _BOT_PERM_VN if not getattr(perms, field, False)]
+            lines.append(
+                "Quyền Zun ĐANG CÓ ở server này: " + (", ".join(have) or "chưa có quyền quản lý nào")
+                + (f". Quyền Zun CHƯA có: {', '.join(miss)}" if miss and not perms.administrator else "")
+                + f". Role cao nhất của Zun: {me.top_role.name} (chỉ đụng được role / người nằm dưới role này)"
+            )
+        except Exception:
+            pass
     known = list(guild.members)
     staff = [
         plain_name(m.display_name) for m in known
@@ -1989,16 +2129,23 @@ def server_info_block(guild, viewer, here, prompt, mentions=()):
     ][:12]
     if staff:
         note = "" if MEMBERS_INTENT else " (trong số người Zun đã thấy)"
-        lines.append(f"Admin/mod{note}: " + ", ".join(staff))
+        lines.append(f"Người có quyền quản trị server (xét theo quyền, không theo tên role){note}: " + ", ".join(staff))
     bots = [plain_name(m.display_name) for m in known if m.bot][:15]
     if bots:
         lines.append("Bot trong server: " + ", ".join(bots))
     in_voice = [
-        f"{_chan_name(ch)}: {', '.join(_voice_person(m) for m in ch.members[:8])}"
+        f"- voice \"{_chan_name(ch)}\" có {len(ch.members)} người: {', '.join(_voice_person(m) for m in ch.members[:12])}"
         for ch in guild.voice_channels if ch.members and visible(ch.id)
     ]
     if in_voice:
-        lines.append("Đang ngồi voice: " + " | ".join(in_voice))
+        sitting = [_voice_person(m) for ch in guild.voice_channels if visible(ch.id) for m in ch.members][:30]
+        lines.append(
+            f"Tổng cộng {len(sitting)} NGƯỜI đang ngồi voice lúc này (đủ, không sót ai; đây là tên NGƯỜI. Được hỏi \"ai đang ngồi voice\" thì "
+            f"KỂ TÊN từng người trong danh sách này, không trả lời mỗi con số, không hỏi ngược lại): {', '.join(sitting)}\n"
+            "Chia theo từng phòng (chữ trong ngoặc kép là tên PHÒNG, không phải tên người):\n" + "\n".join(in_voice)
+        )
+    elif "voice" in plain:
+        lines.append("Lúc này KHÔNG ai ngồi voice nào.")
 
     if entries:
         day_start = _vn(now).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
@@ -2036,6 +2183,14 @@ def server_info_block(guild, viewer, here, prompt, mentions=()):
             member = guild.get_member(user_id)
             if member and member not in people:
                 people.append(member)
+    for member in known:
+        if len(people) >= 5:
+            break
+        if member.bot or member in people:
+            continue
+        real_n = norm_vn((people_memory.get(str(member.id)) or {}).get("real") or "")
+        if len(real_n) >= 2 and f" {real_n} " in f" {word_plain} ":
+            people.append(member)                    # nhắc bằng tên thật ("thằng huy") dù biệt danh chẳng có chữ đó
     if people:
         lines.append("Về từng người:")
         lines.extend(_member_line(guild, member, entries) for member in people)
@@ -4094,10 +4249,17 @@ async def human_mod_line(message, prompt, done, fallback, rule=None, label="Zun 
             + f"[{plain_name(message.author.display_name)} vừa bảo Zun]\n{(prompt or '')[:400]}\n\n"
             + f"[{label}]: {done}"
         )
+        both = f"{prompt} {done}".lower()
+        honored = [
+            f"{r_call} {r_name}" for rid, (r_name, r_call) in RESPECTED.items()
+            if rid != message.author.id and re.search(rf"(?<!\w){re.escape(r_name.lower())}(?!\w)", both)
+        ]
         ask = [
-            {"role": "system", "content": build_system(gid) + "\n\n" + rule
+            {"role": "system", "content": build_system(gid, message.author.id == GIRLFRIEND_ID) + "\n\n" + rule
              + ("\n\n" + respect_rule(message.author.id) + "\nCâu này Zun nói với người vừa bảo, đúng xưng hô trên."
-                if message.author.id in RESPECTED else "")},
+                if message.author.id in RESPECTED else "")
+             + (f"\n\nTrong chuyện này có nhắc tới {', '.join(honored)}: người Zun tôn trọng. Có nhắc tới thì gọi đúng như vậy, CẤM gọi "
+                "là 'nó', 'thằng', 'con', 'đứa', không cà khịa, không hả hê về người đó." if honored else "")},
             {"role": "user", "content": user_text},
         ]
 
@@ -4145,6 +4307,8 @@ async def skill_line(message, prompt, done, fallback, label="Zun vừa làm xong
     """1 câu giọng người sau khi làm việc. any_of: câu phải chứa ít nhất 1 mẩu này (giờ, con số), không thì dùng câu chắc ăn."""
     line = await human_mod_line(message, prompt, done, fallback, rule=SKILL_VOICE_RULE, label=label)
     low = line.lower()
+    if re.search(r"(?<!\w)zun (?:sẽ|đã|vừa|chưa)(?!\w)|người này|^đã hẹn:", low):
+        return fallback                               # chép lại dòng ghi chú chứ không phải câu nói với người ta
     if any_of and not any(str(piece).lower() in low for piece in any_of):
         return fallback
     return line
@@ -4667,8 +4831,11 @@ def find_request(prompt, message):
     if message.guild is None:
         return None
     plain = norm_vn(prompt)
-    if not _FIND_RE.search(plain):
+    hit = _FIND_RE.search(plain)
+    if not hit:
         return None
+    if re.search(r"\bthi\b", plain[hit.end():]) and re.search(r"\b(?:xoa|mute|kick|ban|da|cam|phat|timeout|canh|nhac|bao t|go)\b", plain[hit.end():]):
+        return None                                   # "ai nhắn chữ X thì xoá / mute...": việc dặn trước, để bộ đọc lệnh lo
     bot_id = bot.user.id if bot.user else 0
     people = [u.id for u in message.mentions if u.id != bot_id]
     channels = [c.id for c in getattr(message, "channel_mentions", ())]
@@ -5156,6 +5323,11 @@ def _name_tokens(user):
     tokens = set()
     for raw in (getattr(user, "display_name", ""), getattr(user, "name", ""), getattr(user, "global_name", ""), record.get("real") or ""):
         tokens.update(tok for tok in re.findall(r"[a-z]+", _admin_norm(str(raw or ""))) if len(tok) >= 2)
+    uid = getattr(user, "id", 0)
+    if uid in (GIRLFRIEND_ID, GIRLFRIEND_ID2):
+        tokens.add("nam")                                 # "bảo nấm là ...": tên đang hiện của Nấm chỉ là một cái emoji
+    if uid in RESPECTED:
+        tokens.update(tok for tok in re.findall(r"[a-z]+", _admin_norm(RESPECTED[uid][0])) if len(tok) >= 2)
     return tokens
 
 
@@ -5219,7 +5391,11 @@ def relay_note(message, target, prompt=""):
     rule = respect_rule(target.id) if target.id in RESPECTED else addressing_rule(target.id)
     extra = ""
     if target.id in (GIRLFRIEND_ID, GIRLFRIEND_ID2):
-        extra = f" {name} là người yêu của Zun: nói ngọt như với người yêu."
+        extra = (
+            f" {name} là người yêu của Zun: nói ngọt như với người yêu, Zun xưng \"anh\", gọi {name} là \"em\" / \"bé\"; CẤM gọi "
+            f"{name} là m / mày / bạn, CẤM xưng t / tao. Lời nhờ có chữ \"t\" / \"tao\" là chỉ người nhờ: khi chuyển lời thì nói rõ là "
+            f"{speak_name(message.author)} nhắn, không nói như chính Zun làm việc đó."
+        )
     elif target.id == OWNER_ID:
         extra = f" {name} là boss của Zun: nói lễ phép, không hỗn."
     return (
@@ -5255,6 +5431,12 @@ async def send_relay(message, ref, target, answer):
     """Gửi câu nói hộ: reply thẳng tin của người đó nếu đang reply tin họ, không thì reply người nhờ kèm ping người đó."""
     content = soften_for_respected(answer, target.id) if target.id in RESPECTED else answer
     content = re.sub(rf"<@!?{target.id}>\s*", "", content or "").strip()[:1900] or "..."
+    guild = message.guild
+    if guild is not None:
+        # Model lỡ chêm ping của một id không có thật trong server: bỏ, chỉ ping đúng người được nhờ nói tới.
+        content = re.sub(
+            r"<@!?(\d+)>\s*", lambda m: m.group(0) if guild.get_member(int(m.group(1))) is not None else "", content,
+        ).strip() or "..."
     _relay_last[(message.channel.id, target.id)] = time.time()
     log.info("Zun nói với %s (do %s nhờ) ở #%s: %r", target, message.author, message.channel, content[:300])
     if ref is not None and getattr(ref, "author", None) is not None and ref.author.id == target.id and hasattr(ref, "reply"):
@@ -5426,6 +5608,8 @@ def _rule_do_text(rule):
     for act in rule["do"]:
         text = _RULE_ACT_VN.get(act.get("type"), str(act.get("type")))
         detail = act.get("role") or act.get("channel") or act.get("content") or act.get("nickname") or ""
+        if act.get("type") == "send_message":
+            detail = str(act.get("content") or "").replace("{subject}", "@người đó").replace("{actor}", "@người gây ra")
         target = {"{subject}": "người đó", "{actor}": "người gây ra"}.get(str(act.get("target") or ""), "")
         parts.append(" ".join(x for x in (text, target, f'"{detail}"' if detail else "") if x))
     return ", rồi ".join(parts)
@@ -5620,6 +5804,17 @@ async def _rule_run(rule, guild, event, subject, info):
     }
     done, spent = [], False
     for raw in acts:
+        if isinstance(raw, dict) and str(raw.get("type") or "").lower() == "send_message":
+            # Trong tin nhắn hộ thì {subject} / {actor} là TAG người đó chứ không phải dãy số id; câu chào người vừa vào mà
+            # quên tag thì tự tag ở đầu câu.
+            text = str(raw.get("content") or "")
+            tagged = "{subject}" in text or "{actor}" in text
+            text = text.replace("{subject}", f"<@{subject.id}>")
+            if getattr(actor, "id", 0):
+                text = text.replace("{actor}", f"<@{actor.id}>")
+            if not tagged and event in {"voice_join", "member_join"}:
+                text = f"<@{subject.id}> {text}"
+            raw = {**raw, "content": text}
         act = _rule_fill(raw, words)
         act.setdefault("reason", reason)
         a_type = str(act.get("type") or "").lower()
@@ -5659,6 +5854,14 @@ async def fire_rules(guild, event, subject, info):
     if not rules or _rule_was_expected(guild.id, subject.id, event):
         return
     for rule in rules:
+        if info.get("moved"):
+            if "voice_move" in rule["on"]:
+                continue                                 # luật này canh sẵn việc bị kéo rồi, không chạy hai lần cho một lần chuyển phòng
+            tied = bool(rule.get("in")) or (
+                isinstance(rule["do"], list) and any(str(act.get("type")) == "delete_channel" for act in rule["do"] if isinstance(act, dict))
+            )
+            if not tied:
+                continue                                 # "ai vào / rời voice" nói chung: đổi phòng thì vẫn đang ngồi voice
         if rule.get("in") and getattr(info.get("channel"), "id", 0) != rule["in"]:
             continue
         if rule.get("word") and norm_vn(rule["word"]) not in info.get("text", ""):
@@ -5699,6 +5902,9 @@ async def _rules_on_voice(member, before, after):
         await fire_rules(guild, "voice_leave", member, {"channel": before.channel, "old": before.channel})
     elif before.channel is not None and after.channel is not None and before.channel.id != after.channel.id:
         await fire_rules(guild, "voice_move", member, {"channel": after.channel, "old": before.channel})
+        # Chuyển từ phòng này sang phòng kia cũng là RỜI phòng cũ và VÀO phòng mới: việc dặn gắn với một phòng cụ thể vẫn phải chạy.
+        await fire_rules(guild, "voice_leave", member, {"channel": before.channel, "old": before.channel, "moved": True})
+        await fire_rules(guild, "voice_join", member, {"channel": after.channel, "old": before.channel, "moved": True})
 
 
 async def _rules_on_member_update(before, after):
@@ -5823,6 +6029,12 @@ async def rule_reply_line(message, prompt, done):
     """Câu Zun nói sau khi nhận / bỏ một việc dặn trước: giọng người nhưng không được rơi mất ý chính."""
     plain = done.replace("nhớ việc dặn trước: ", "", 1)
     fallback = "nhớ rồi, " + plain if plain != done else done
+    # Câu chắc ăn cũng phải nói với đúng người: không gọi người đang nhắn bằng tên như kể về người thứ ba, không tự xưng "Zun".
+    you, me = (RESPECTED[message.author.id][1], "tôi") if message.author.id in RESPECTED else ("m", "t")
+    shown = plain_name(message.author.display_name)
+    if shown:
+        fallback = re.sub(rf"(?<!\w){re.escape(shown)}(?!\w)", you, fallback)
+    fallback = fallback.replace("thì Zun tự", f"thì {me} tự").replace("Zun thiếu quyền", f"{me} thiếu quyền")
     line = await human_mod_line(message, prompt, done, fallback, rule=RULE_REPLY_RULE, label="Điều Zun đã ghi nhớ thật")
     low = _nfc_low(line)
     key = re.search(r"thì Zun tự ([^;]+)", done) if plain != done else None
@@ -7871,6 +8083,8 @@ def strip_meta_reasoning(text):
 def clean_answer(text):
     """Bỏ dấu ngoặc kép model tự thêm bọc câu trả lời (lỗi kiểu: xin chào.")"""
     text = sanitize_ai_output(text).strip()
+    if "```" not in text:
+        text = re.sub(r"(?:\s*(?:\]\]>|</?[A-Za-z][A-Za-z0-9]{0,15}\s*/?>))+\s*$", "", text).strip()   # rác thẻ ở cuối câu
     text = _strip_speaker_label(text)
     quotes = '"\u201c\u201d'
     # bọc nguyên câu trong ngoặc kép -> bỏ cả 2 đầu
@@ -8118,7 +8332,8 @@ _GEMINI_SAFETY = [
 ]
 
 
-async def _claude(messages, max_tokens=CHAT_MAX_TOKENS, temperature=0.85, thinking_budget=0, model=None, owner=False, zai_model=None):
+async def _claude(messages, max_tokens=CHAT_MAX_TOKENS, temperature=0.85, thinking_budget=0, model=None, owner=False, zai_model=None,
+                  safety_off=False):
     """Gọi Gemini API, xoay qua các key. Tên hàm giữ nguyên cho khỏi sửa nơi gọi.
 
     thinking_budget bỏ (Gemini flash không có). Hết sạch key -> AllKeysExhaustedError.
@@ -8136,7 +8351,8 @@ async def _claude(messages, max_tokens=CHAT_MAX_TOKENS, temperature=0.85, thinki
         raise AllKeysExhaustedError()
     body = _to_gemini_payload(messages)
     body["generationConfig"] = {"temperature": temperature, "maxOutputTokens": max_tokens}
-    body["safetySettings"] = _GEMINI_SAFETY
+    # safety_off: chỉ dùng cho việc ĐỌC HIỂU lệnh (ra JSON, không ra lời nói) để câu có chữ thô không bị chặn mất lệnh.
+    body["safetySettings"] = [{**item, "threshold": "BLOCK_NONE"} for item in _GEMINI_SAFETY] if safety_off else _GEMINI_SAFETY
     use_model = model if (model and str(model).startswith("gemini")) else GEMINI_MODEL
     timeout = aiohttp.ClientTimeout(total=GEMINI_TIMEOUT)
     last_error = None
@@ -8178,9 +8394,12 @@ async def _claude(messages, max_tokens=CHAT_MAX_TOKENS, temperature=0.85, thinki
             _gemini_key_index = (GEMINI_KEYS.index(key) + 1) % max(1, len(GEMINI_KEYS))
             candidates = data.get("candidates") or []
             if not candidates:
+                log.info("Gemini trả rỗng, không có candidate: %s", str(data.get("promptFeedback") or "")[:160])
                 return ""  # bị safety chặn hoặc rỗng
             parts = (candidates[0].get("content") or {}).get("parts") or []
             text = "".join(p.get("text", "") for p in parts if not p.get("thought"))
+            if not text.strip():
+                log.info("Gemini trả rỗng: finishReason=%s", candidates[0].get("finishReason"))
             return clean_answer(text)
     # Chạy hết vòng mà key nào cũng lỗi/hết.
     log.warning("Tất cả Gemini key đều lỗi/hết: %s", last_error)
@@ -8250,7 +8469,7 @@ WEB_NOTE = (
 )
 
 _WEB_EXPLICIT_RE = re.compile(
-    r"(?i)(?<!\w)(?:tra\s+(?:mạng|mang|gg|google|web|cứu|cuu|hộ|ho|giúp|giup|thử|thu|xem|đi|di|giùm|dùm)"
+    r"(?i)(?<!\w)(?<!kiểm )(?<!kiem )(?:tra\s+(?:mạng|mang|gg|google|web|cứu|cuu|hộ|ho|giúp|giup|thử|thu|xem|đi|di|giùm|dùm|lại|lai|tiếp|tiep|kỹ|nữa)"
     r"|search|gg\s+(?:đi|di|thử|thu|xem)|google\s+(?:đi|di|thử|thu|xem|hộ|giúp)"
     r"|(?:tìm|tim|xem|coi|tra)\s+(?:trên|tren|ở|o)\s+(?:mạng|mang|gg|google|web)"
     r"|lên\s+(?:mạng|mang|gg|google)\s+(?:tra|tìm|tim|xem|coi|search))(?!\w)"
@@ -8259,7 +8478,8 @@ _WEB_EXPLICIT_RE = re.compile(
 _WEB_FRESH_RE = re.compile(
     r"\b(?:thoi tiet|gia vang|gia xang|gia usd|gia do|gia bitcoin|gia btc|ty gia|ti gia|ti so|ty so|xo so|xsmb|xsmn"
     r"|lich thi dau|bang xep hang|bxh|tin tuc|khi nao ra mat|bao gio ra mat|ngay ra mat|khi nao ra|bao gio ra"
-    r"|ket qua tran|ket qua bong|code moi|ban cap nhat moi|update moi)\b"
+    r"|ket qua tran|ket qua bong|code moi|ban cap nhat moi|update moi|moi update|moi cap nhat|vua update|vua cap nhat"
+    r"|gia do la|gia dola|gia dollar|gia eth|gia coin|gia dien|gia iphone)\b"
 )
 _WEB_SOURCE_RE = re.compile(r"\b(?:nguon|link|source|trang nao|doc o dau|o dau ra|lay o dau)\b")
 _WEB_STRIP_RE = re.compile(r"<[@#][!&]?\d+>|<a?:\w+:\d+>|https?://\S+|@\S+")
@@ -8290,6 +8510,8 @@ def _web_trim(words, norms, left=True, right=True):
     while left and a < b and words[a].lower() in drop:
         a += 1
     while right and b > a and words[b - 1].lower() in drop:
+        if words[b - 1].lower() == "nay" and b - a >= 2 and norms[b - 2] == "hom":
+            break                                        # "hôm nay": chữ nay ở đây không phải từ đệm
         b -= 1
     return words[a:b], norms[a:b]
 
@@ -8344,6 +8566,13 @@ def web_query_from(prompt, guild=None, previous=""):
         rest = (raw[:explicit.start()] + " " + raw[explicit.end():]).strip()
         words = _web_clean_words(rest)
         words, _n = _web_trim(words, [norm_vn(w) for w in words])
+        loose = _WEB_PRONOUN | _WEB_FILLER | {"lên", "len", "lại", "lai", "nữa", "nua", "tiếp", "tiep", "kỹ", "ky", "phát", "cái"}
+        while words and words[0].lower() in loose:
+            words.pop(0)                                 # "bạn lên tra lại nhé" -> không còn gì: tra lại câu vừa hỏi
+        while words and words[-1].lower() in loose:
+            if words[-1].lower() == "nay" and len(words) >= 2 and norm_vn(words[-2]) == "hom":
+                break
+            words.pop()
         if sum(len(w) for w in words) < 3 and previous and not _WEB_EXPLICIT_RE.search(previous):
             # "tra mạng đi" trống trơn: tra đúng câu họ vừa hỏi ngay trước đó.
             words = _web_clean_words(previous)
@@ -8478,15 +8707,18 @@ async def _web_via_gemini(query):
     return ""
 
 
-async def web_search(query):
-    """Tra một câu. Trả (khối chữ kết quả, [link nguồn], đường đi) - khối rỗng nghĩa là không tra được."""
+async def web_search(query, fresh=False):
+    """Tra một câu. Trả (khối chữ kết quả, [link nguồn], đường đi) - khối rỗng nghĩa là không tra được.
+
+    fresh=True: người ta bảo "tra lại" nên bỏ qua kết quả đang nhớ sẵn, đi tra mới.
+    """
     query = re.sub(r"\s+", " ", query or "").strip()
     if not query:
         return "", [], "none"
     now = time.time()
     cache_key = norm_vn(query)
     cached = _web_cache.get(cache_key)
-    if cached and now - cached[0] < WEB_CACHE_SECONDS:
+    if cached and cached[1] and not fresh and now - cached[0] < WEB_CACHE_SECONDS:
         return cached[1], cached[2], cached[3] + " (nhớ sẵn)"
     today = time.strftime("%Y-%m-%d", time.gmtime(now))
     if _web_state["day"] != today:
@@ -8517,7 +8749,10 @@ async def web_search(query):
             sources, route = ["https://duckduckgo.com/?" + urllib.parse.urlencode({"q": query})], "gemini đọc hộ"
     if len(_web_cache) > 200:
         _web_cache.clear()
-    _web_cache[cache_key] = (now, block, sources, route)
+    if block:
+        _web_cache[cache_key] = (now, block, sources, route)   # lần tra hỏng thì không nhớ, để hỏi lại là tra lại thật
+    elif cached and cached[1]:
+        return cached[1], cached[2], cached[3] + " (tra lại không ra, dùng kết quả cũ)"
     return block, sources, route
 
 
@@ -8534,14 +8769,42 @@ async def web_lookup(gid, key, prompt):
     query = web_query_from(prompt, guild, previous)
     if not query:
         recent = last_web.get(channel_id)
+        tail = _web_clean_words(prompt)
+        tail_n = [norm_vn(w) for w in tail]
+        tail_low = [w.lower() for w in tail]
+        if recent and time.time() - recent[0] < 300 and 2 <= len(tail) <= 8 and "còn" in tail_low[:2]:
+            # "thế còn đô la" ngay sau một lần tra: tra tiếp thứ mới theo đúng kiểu câu vừa tra.
+            cut = tail_low.index("còn") + 1
+            tail, tail_n = tail[cut:], tail_n[cut:]
+            while tail_n and tail_n[-1] in {"sao", "thi", "nua", "the", "nao", "nhi", "ha", "a", "v", "vay", "di"}:
+                tail, tail_n = tail[:-1], tail_n[:-1]
+            if tail and not (set(tail_n) & (_WEB_SELF | {"may", "no"})):
+                old_n = norm_vn(recent[1])
+                lead = "giá " if old_n.startswith("gia ") and tail_n[0] != "gia" else ""
+                query = (lead + " ".join(tail) + (" hôm nay" if "hom nay" in old_n else ""))[:90]
+    if not query:
+        recent = last_web.get(channel_id)
         if recent and time.time() - recent[0] < WEB_CACHE_SECONDS and recent[2] and _WEB_SOURCE_RE.search(norm_vn(prompt)):
             return f"[Nguồn lần Zun tra mạng vừa rồi cho \"{recent[1]}\"]\n" + "\n".join(recent[2])
         return ""
     started = time.time()
-    block, sources, route = await web_search(query)
+    again = bool(re.search(r"(?i)(?<!\w)(?:tra|tìm|kiếm|search|check)\s+(?:lại|lai|kỹ|ky|nữa|nua|tiếp|tiep)(?!\w)", prompt or ""))
+    block, sources, route = await web_search(query, fresh=again)
     log.info("Tra mạng %r -> %s, %s (%.1fs)", query, route, f"{len(block)} chữ" if block else "không ra gì", time.time() - started)
     if not block:
-        return ""
+        last_web[channel_id] = (time.time(), query, [])
+        asked = (prompt or "").strip()
+        if not _WEB_EXPLICIT_RE.search(asked) and not _WEB_FRESH_RE.search(norm_vn(asked)):
+            # Câu hỏi kiến thức ("blockchain là gì"): tra hỏng thì vẫn trả lời bằng cái mình biết, không đổ cho mạng.
+            return (
+                f"[Zun vừa thử tra mạng \"{query}\" mà không ra. Đây là câu hỏi kiến thức: cái này Zun BIẾT sẵn thì cứ trả lời gọn "
+                "bằng hiểu biết của mình như bình thường, không cần nhắc chuyện tra mạng. Chỉ khi thật sự không biết (tên riêng lạ, "
+                "từ lóng lạ) mới nói thật là không biết và tra cũng không ra. CẤM bịa.]"
+            )
+        return (
+            f"[Zun vừa thử tra mạng \"{query}\" mà KHÔNG tra ra được gì (mạng lỗi hoặc không có kết quả). Nói thật 1 câu là t "
+            "tra mà không ra, bảo tí hỏi lại; CẤM bịa số liệu, giá, tỉ số, tin tức; CẤM đáp cụt lủn kiểu 'chịu' mà không nói lý do.]"
+        )
     last_web[channel_id] = (time.time(), query, sources)
     return f"[Zun vừa tra mạng: \"{query}\"]\n{block}"
 
@@ -8985,6 +9248,8 @@ async def ai_chat(gid, key, prompt, extra_context="", user_name="", image_blocks
             )
     if (is_owner_chat or is_respected) and (ADMIN_HINT_RE.search(prompt or "") or in_admin_thread(key[0], key[1])):
         chat_rule += ADMIN_NO_FAKE_NOTE
+    elif is_girlfriend and ADMIN_HINT_RE.search(prompt or ""):
+        chat_rule += GF_NO_FAKE_NOTE
     # Hỏi chuyện mute/ban/timeout: chỉ nói sự thật, không nhận vơ việc Zun không làm.
     # Xét cả 2 lượt ngay trước để câu nối kiểu "đang hỏi", "thế ai" vẫn giữ đúng chủ đề.
     mod_topic = " ".join(
@@ -10256,6 +10521,13 @@ async def on_message(message):
     if above:
         extra = (extra + "\n\n" + above).strip()
 
+    if is_owner(message.author) and _owner_addressing([{"role": "user", "content": prompt}]) == "complain":
+        record = people_memory.get(str(message.author.id))
+        if isinstance(record, dict) and record.get("lock_src") != "hand" and (record.get("call") or record.get("self")):
+            record["call"], record["self"], record["locked"], record["lock_src"] = "", "", False, ""
+            log.info("Boss chê cách xưng hô: trả về mặc định t – m ngay")
+        extra = (extra + "\n\n" + OWNER_ADDR_SORRY_NOTE).strip()
+
     relay_to = None if mad_level else relay_target(message, prompt, ref)
     if relay_to is not None and time.time() - _relay_last.get((message.channel.id, relay_to.id), 0) < RELAY_GAP_SECONDS:
         relay_to = None
@@ -10268,6 +10540,17 @@ async def on_message(message):
     server_block = ""
     if message.guild is not None and is_server_question(prompt):
         server_block = server_info_block(message.guild, message.author, message.channel, prompt, message.mentions)
+    if message.guild is not None:
+        said_before = next(
+            (m["content"] for m in reversed(list(memory[key])) if m.get("role") == "user" and isinstance(m.get("content"), str)), "",
+        )
+        try:
+            first_note = await first_message_note(message, prompt, said_before)
+        except Exception as exc:
+            first_note = ""
+            log.warning("Lục tin đầu tiên lỗi (%s)", type(exc).__name__)
+        if first_note:
+            extra = (extra + "\n\n" + first_note).strip()
 
     log.info(f"AI call: {message.author} in #{message.channel}: {prompt[:300]!r}")
     async with message.channel.typing():
@@ -10277,9 +10560,13 @@ async def on_message(message):
         pending_ask = take_pending_ask(message.channel.id, message.author.id) if message.guild else None
         admin_thread = bool(message.guild) and in_admin_thread(message.channel.id, message.author.id)
         admin_hint = bool(pending_ask or ADMIN_HINT_RE.search(prompt or ""))
+        # Nấm không ra lệnh server được, nhưng tự đổi biệt danh của CHÍNH MÌNH thì Zun làm cho (khỏi hứa suông "để anh đổi").
+        vip_self = bool(message.guild) and not can_command(message.author) and message.author.id in (GIRLFRIEND_ID, GIRLFRIEND_ID2)
         if can_command(message.author) and message.guild and (owner_convo_check or admin_hint or admin_thread):
             if admin_hint:
                 touch_admin_thread(message.channel.id, message.author.id)
+            admin_task = asyncio.create_task(parse_owner_admin_actions(message, prompt, ref, pending=pending_ask))
+        elif vip_self and (_RENAME_ASK_RE.search(prompt or "") or pending_ask):
             admin_task = asyncio.create_task(parse_owner_admin_actions(message, prompt, ref, pending=pending_ask))
         chat_task = asyncio.create_task(ai_chat(
             gid,
@@ -10298,6 +10585,27 @@ async def on_message(message):
                 actions, to_bot = await admin_task
             except Exception as exc:
                 log.warning("Trợ lý admin lỗi (%s), rơi về chat thường", type(exc).__name__)
+        if vip_self:
+            actions, to_bot = _self_service_actions(message, actions), True
+        if not actions and admin_task is not None and message.id in _admin_parse_failed:
+            _admin_parse_failed.discard(message.id)
+            if admin_hint and can_command(message.author):
+                # Bộ đọc lệnh nghẽn hẳn (không phải "đọc ra là không có lệnh"): nói thật, không để câu chat đoán mò rồi phán bừa.
+                chat_task.cancel()
+                answer = await human_mod_line(
+                    message, prompt,
+                    "Zun đang bị nghẽn nên CHƯA đọc ra được câu này bảo làm gì, CHƯA làm gì trên server cả; nhờ người ta nói lại sau vài giây",
+                    "t đang lag chưa đọc ra, nói lại giúp t phát",
+                    rule=FAIL_VOICE_RULE, label="Việc CHƯA làm được, lý do thật",
+                )
+                memory[key].append({"role": "user", "content": prompt[:2000]})
+                memory[key].append({"role": "assistant", "content": answer[:2000]})
+                await send_reply(message, answer)
+                return
+        if not actions and admin_task is not None and admin_thread and can_command(message.author) and not pending_ask:
+            actions = _admin_followup_guess(message, prompt)
+            if actions:
+                log.info("Admin parse: câu nối tiếp rõ nghĩa mà AI không trích ra việc, tự suy ra %s", actions[0]["type"])
         if not actions and pending_ask and can_command(message.author):
             # AI không nhận ra đây là câu trả lời: gõ gọn một cái tên thì cứ điền vào việc đang làm dở.
             filled = answer_pending_ask(pending_ask, prompt)
@@ -10315,7 +10623,7 @@ async def on_message(message):
             return  # boss đang nói với người kia, bot không chen
         try:
             answer = await chat_task
-            if (message.guild and can_command(message.author) and answer != SILENT_REPLY
+            if (message.guild and (can_command(message.author) or vip_self) and answer != SILENT_REPLY
                     and claims_server_action(answer, admin_thread)):
                 # Câu chat nói "làm r" trong khi lượt này chưa có việc nào chạy: đọc lại xem có phải lệnh không. Phải thì làm
                 # thật; không ra việc gì thì đổi sang câu nói thật là chưa làm.
@@ -10325,6 +10633,8 @@ async def on_message(message):
                         late, _ = await parse_owner_admin_actions(message, prompt, ref)
                     except Exception as exc:
                         log.warning("Đọc lại lệnh lỗi (%s)", type(exc).__name__)
+                if vip_self:
+                    late = _self_service_actions(message, late)
                 said_before = answer
                 if memory[key] and memory[key][-1].get("content") == answer[:2000]:
                     memory[key].pop()                      # bỏ câu nói sai khỏi trí nhớ hội thoại
@@ -10334,14 +10644,29 @@ async def on_message(message):
                     log.info("Câu chat nói đã làm %r mà chưa làm: đọc lại ra %s việc, làm thật", said_before[:80], len(late))
                     await run_owner_admin_actions(message, prompt, late)
                     return
-                log.info("Câu chat nói như đã làm việc trên server mà chưa làm gì, đổi câu: %r", said_before[:120])
-                answer = await human_mod_line(
-                    message, prompt,
-                    "Zun CHƯA làm gì trên server ở lượt này (chưa đổi tên, chưa tạo, chưa xoá, chưa chỉnh gì): chưa rõ cần làm "
-                    "việc gì, với kênh / role / người nào, đổi thành gì. Hỏi lại đúng chỗ chưa rõ đó",
-                    "t chưa làm gì đâu, nói rõ lại m muốn đổi cái gì thành gì coi",
-                    rule=FAIL_VOICE_RULE, label="Việc CHƯA làm được, lý do thật",
-                )
+                just_done = _admin_last_done.get(message.channel.id)
+                bare = re.sub(r"<@!?\d+>", " ", prompt or "").strip()
+                if (just_done and time.time() - just_done[0] < 120 and len(bare.split()) <= 4
+                        and not _ADMIN_ORDER_LEAD_RE.search(bare) and not _ADMIN_ORDER_FOLLOW_RE.search(bare)):
+                    log.info("Câu chat nhắc lại việc VỪA làm xong (%r), giữ nguyên", said_before[:80])
+                elif vip_self:
+                    log.info("Câu chat nói như đã làm việc trên server mà chưa làm gì, đổi câu: %r", said_before[:120])
+                    answer = await human_mod_line(
+                        message, prompt,
+                        "Zun CHƯA làm gì trên server ở lượt này. Việc em nhờ (đụng tới người khác, role, kênh, voice, tin nhắn) Zun không "
+                        "tự làm cho em được; Zun chỉ đổi được biệt danh của chính em thôi. Nói thật, nhẹ nhàng, không hứa suông",
+                        "cái này anh chưa làm được cho em rồi á",
+                        rule=FAIL_VOICE_RULE, label="Việc CHƯA làm được, lý do thật",
+                    )
+                else:
+                    log.info("Câu chat nói như đã làm việc trên server mà chưa làm gì, đổi câu: %r", said_before[:120])
+                    answer = await human_mod_line(
+                        message, prompt,
+                        "Zun CHƯA làm gì trên server ở lượt này (chưa đổi tên, chưa tạo, chưa xoá, chưa chỉnh gì): chưa rõ cần làm "
+                        "việc gì, với kênh / role / người nào, đổi thành gì. Hỏi lại đúng chỗ chưa rõ đó",
+                        "t chưa làm gì đâu, nói rõ lại m muốn đổi cái gì thành gì coi",
+                        rule=FAIL_VOICE_RULE, label="Việc CHƯA làm được, lý do thật",
+                    )
                 memory[key].append({"role": "assistant", "content": answer[:2000]})
             if relay_to is not None and answer != SILENT_REPLY:
                 await send_relay(message, ref, relay_to, answer)
@@ -10373,7 +10698,8 @@ ADMIN_INTENT_PROMPT = (
     'icon, tuỳ chọn), hoist (true = hiện riêng một nhóm trong danh sách thành viên), mentionable (true / false). Họ chỉ bảo "trang '
     'trí" / "làm đẹp" / "decor" mà không nói cụ thể thì thêm decorate true và BẮT BUỘC tự chọn rồi điền đủ color, color2 (hex) và '
     'emoji hợp với nghĩa của tên role. "role X của A" = role tên X (A chỉ là người đang mang role đó).\n'
-    '- delete_role: xoá role. Tham số: name.\n'
+    '- delete_role: XOÁ HẲN một role khỏi server ("xoá role X"). Tham số: name. Còn "gỡ / bỏ / tháo role X của A", "gỡ role X khỏi m" '
+    'là remove_role (target = người đó), KHÔNG phải delete_role.\n'
     '- create_channel: tạo kênh/tab mới. Tham số: name, kind ("text"|"voice"|"category"), category (tuỳ chọn).\n'
     '- delete_channel: xoá kênh/tab. Tham số: name.\n'
     '- rename_channel: đổi tên kênh (text, voice hay danh mục). Tham số: name (bỏ trống = kênh đang nhắn), new_name.\n'
@@ -10400,11 +10726,16 @@ ADMIN_INTENT_PROMPT = (
     '  Với voice_kick / voice_mute / voice_unmute / voice_deafen / voice_undeafen: nói "hết", "tất cả", "mọi người", "cả phòng" '
     '(vd "kick hết người trong voice này ra", "tắt mic cả phòng") thì target = "all", thêm channel nếu người ta nói tên kênh voice '
     '(bỏ trống = voice đang nhắn / đang ngồi). Mặc định không đụng người ra lệnh; họ nói "kể cả t" thì thêm include_self true.\n'
+    '  voice_move cũng nhận target "all" ("kéo hết mọi người về phòng X", "lùa cả đám sang voice t"): channel = voice ĐÍCH, from = tên '
+    'voice nguồn nếu họ nói (bỏ trống = mọi voice khác).\n'
+    '  Có "trừ ...", "ngoại trừ ...", "chừa ... ra" thì thêm except = DANH SÁCH tên / id những người được chừa lại, vd "kick hết trừ t '
+    'với nấm" -> {"type":"voice_kick","target":"all","except":["<id người ra lệnh>","nấm"]}.\n'
     '- set_nickname: đổi biệt danh / tên hiện trong server của một người hoặc của chính bot. Tham số: target, nickname '
     '(bỏ trống = xoá biệt danh), restore (true = trả về đúng tên trước lần đổi gần nhất: dùng khi chủ server bảo '
     '"đổi lại như cũ", "trả tên cũ", "về tên ban đầu"; khi đó BỎ nickname, TUYỆT ĐỐI không tự đoán tên cũ là gì). Họ đã NÓI RA TÊN CỤ THỂ ("đổi thành X", "lấy tên X") '
     'thì luôn điền nickname = X và KHÔNG đặt restore, kể cả khi X trùng một tên cũ.\n'
-    '- pin_message / unpin_message: ghim/bỏ ghim tin đang được reply, không tham số.\n'
+    '- pin_message / unpin_message: ghim/bỏ ghim tin đang được reply. Không reply mà bảo "ghim tin đó" ngay sau khi Zun vừa nhắn hộ '
+    'một tin thì vẫn trả pin_message (Zun tự biết là tin vừa nhắn). Không tham số.\n'
     '- lock_channel / unlock_channel: khoá/mở kênh ("mở khoá", "mở lại", "bỏ khoá", "gỡ khoá" = unlock_channel, KHÔNG phải '
     'lock_channel). Kênh text = chặn mọi người NHẮN; kênh VOICE = chặn người ngoài VÀO voice '
     '("khoá voice này", "không cho ai vào nữa"). Tham số: channel (bỏ trống = kênh hiện tại), keep_inside (kênh voice: mặc định '
@@ -10416,8 +10747,16 @@ ADMIN_INTENT_PROMPT = (
     'kênh X", "chặn thằng A xem kênh Y", "cho role Mod vào voice Z", "ẩn kênh này với mọi người"). Tham số: channel (bỏ trống = '
     'kênh hiện tại), target (id người) HOẶC role (tên role; "everyone" = tất cả mọi người), permissions (danh sách, chọn trong: '
     '"view" xem kênh, "send" nhắn tin, "connect" vào voice, "speak" nói trong voice, "stream" bật cam / chia sẻ màn hình, '
-    '"react" thả emoji, "attach" gửi ảnh / tệp, "history" đọc tin cũ), allow (true = cho, false = chặn, null = trả về mặc định).\n'
-    '- send_message: bảo bot nhắn hộ. Tham số: channel (bỏ trống = kênh hiện tại), content.\n'
+    '"react" thả emoji, "attach" gửi ảnh / tệp, "history" đọc tin cũ), allow (true = cho, false = chặn, null = trả về mặc định). '
+    '"chỉ / mỗi A với B thấy kênh X thôi", "ẩn kênh X với mọi người trừ role Mod" = NHIỀU action cho cùng kênh đó: một cái role '
+    '"everyone" allow false, rồi mỗi người / role được chừa một cái allow true.\n'
+    '- send_message: bảo bot nhắn hộ. Tham số: channel (bỏ trống = kênh hiện tại), content. Cần TAG / PING ai trong tin ("ping thằng huy '
+    'dậy", "gọi con mai vào đây") thì viết "{tag:tên người đó}" trong content, vd "{tag:huy} dậy đi m ơi"; content viết như người đang '
+    'chat, không giọng thông báo.\n'
+    '- set_topic: đặt / đổi CHỦ ĐỀ (dòng mô tả trên đầu) của kênh chat ("đặt chủ đề kênh này là ..."). Tham số: channel (bỏ trống = kênh '
+    'hiện tại), topic (bỏ trống = xoá chủ đề).\n'
+    '- show_avatar: xin ảnh đại diện / avatar của một người ("avatar thằng A đâu", "cho xem avt của t"). Tham số: target.\n'
+    '- rename_server: đổi tên CẢ SERVER ("đổi tên server thành X"). Tham số: new_name. Khác rename_channel (đổi tên một kênh).\n'
     '- auto_rule: DẶN TRƯỚC để bot TỰ LÀM mỗi khi có chuyện xảy ra VỀ SAU. Dấu hiệu: "bất cứ ai / bất kỳ ai / ai mà / hễ / mỗi khi / '
     'cứ ... là / từ giờ / lần sau / tự động ... thì ...". Vd "bất cứ ai tắt loa hoặc mic t thì mở lại giúp t", "ai đổi tên t thì đổi lại", '
     '"ai kéo t sang voice khác thì kéo t về", "thằng X mà vào voice này thì đá ra", "ai mới vào server thì gắn role Mem", "ai nhắn chữ abc '
@@ -10433,7 +10772,8 @@ ADMIN_INTENT_PROMPT = (
     'role, gỡ timeout). Việc khác thì là DANH SÁCH hành động thường ở trên, target được ghi "{subject}" (người dính chuyện đó) hoặc '
     '"{actor}" (người gây ra), vd [{"type": "voice_kick", "target": "{subject}"}], [{"type": "add_role", "target": "{subject}", "role": "Mem"}], '
     '[{"type": "voice_mute", "target": "{actor}"}], [{"type": "send_message", "content": "..."}]; riêng sự kiện message có thêm '
-    '{"type": "delete_trigger"} (xoá chính tin đó).\n'
+    '{"type": "delete_trigger"} (xoá chính tin đó). Trong content của send_message viết "{subject}" ở chỗ cần tag người dính '
+    'chuyện đó, và viết đúng việc được nhờ bằng giọng chat thường (nhờ chào thì "chào {subject} nha", không viết kiểu thông báo).\n'
     '  Làm lại chính việc đó với người gây ra ("ai tắt mic t thì tắt mic lại nó") thì do là hành động đó với target "{actor}"; còn phạt / '
     'xử chính người dính chuyện ("thằng X vào voice thì đá nó ra") thì target là "{subject}" và who là X.\n'
     '  Mỗi câu dặn là MỘT việc dặn MỚI: trích on / who / do theo ĐÚNG chữ trong tin nhắn đang xét (nói "đổi tên" thì là nick_change, không '
@@ -10445,8 +10785,11 @@ ADMIN_INTENT_PROMPT = (
     '("all", số thứ tự, hoặc chữ tả việc đó như "mic", "tên").\n'
     '- list_auto_rules: hỏi đang dặn bot những việc tự động gì ("m đang canh gì cho t", "mấy việc t dặn m").\n'
     'ĐẠI TỪ trong lời người ra lệnh: "m", "mày", "bot", "zun", "bản thân m", "chính m" = BOT ZUN; '
-    '"t", "tao", "tôi", "mình" (và "anh", "em" khi họ tự xưng) = CHÍNH NGƯỜI RA LỆNH. target luôn điền bằng id số '
-    'ghi trong phần ngữ cảnh (id bot / id người ra lệnh / id người được tag), không điền "self", "me", "t", "m".\n'
+    '"t", "tao", "tôi", "mình" (và "anh", "em" khi họ tự xưng) = CHÍNH NGƯỜI RA LỆNH. Với bot, người ra lệnh và người được TAG thì '
+    'target điền bằng id số ghi trong phần ngữ cảnh, không điền "self", "me", "t", "m".\n'
+    'Người được nhắc bằng TÊN mà không tag ("thằng huy", "con mai", "bà vy", "nấm") thì target = ĐÚNG cái tên đó như người ra lệnh gõ '
+    '("huy", "mai", "vy", "nấm"). TUYỆT ĐỐI không lấy id bot hay id người ra lệnh điền thay cho người được gọi bằng tên: id bot chỉ '
+    'dùng khi câu có m / mày / bot / zun, id người ra lệnh chỉ dùng khi câu có t / tao / tôi / mình.\n'
     'Tên mới mà là đại từ thì lấy TÊN ĐANG HIỆN của người đó chứ không lấy chữ cái: "đổi tên m thành t" = đặt biệt danh '
     'của bot bằng đúng tên đang hiện của người ra lệnh; "đổi tên t giống thằng A" = lấy tên đang hiện của A. Chỉ lấy '
     'nguyên chữ đó làm tên khi họ để nó trong ngoặc kép.\n'
@@ -10472,6 +10815,13 @@ ADMIN_INTENT_PROMPT = (
     'nói "ngẫu nhiên đi" -> {"actions":[{"type":"rename_channel","name":"afk","new_name":"✦ afk ✦"}], "to_bot": true}. '
     'Kênh / role được nói tới là cái vừa nhắc hoặc vừa tạo gần nhất trong hội thoại. Trang trí tên = giữ nguyên tên cũ, thêm '
     'ký tự trang trí quanh nó.\n'
+    '"kênh đó", "voice đó", "nó", "cái đó", hoặc câu nối tiếp KHÔNG nói kênh nào ("khoá lại", "ẩn đi", "giới hạn 3 người") ngay sau khi '
+    'Zun vừa tạo / đổi tên / chuyển / chỉnh một kênh (xem phần việc ĐÃ LÀM THẬT) = CHÍNH KÊNH ĐÓ: điền tên nó vào name / channel. Chỉ '
+    'khi họ nói "kênh này", "ở đây" mới là kênh đang nhắn. Vừa tạo / nhắc tới một KÊNH mà họ bảo "trang trí", "thêm emoji vào tên", '
+    '"thêm ký tự đặc biệt" thì là rename_channel kênh đó, KHÔNG phải edit_role (edit_role chỉ khi họ nói chữ role hoặc vừa bàn về role).\n'
+    '"mở mic lại", "mở loa lại", "bật mic lại cho tụi nó" không nói ai, ngay sau khi vừa tắt mic / tắt loa ai đó = voice_unmute / '
+    'voice_undeafen cho CHÍNH những người vừa bị tắt (mỗi người một action), không phải cho người ra lệnh.\n'
+    'Câu mơ hồ không nói rõ dọn / xoá CÁI GÌ ("dọn server đi", "dọn dẹp đi", "làm sạch đi") thì KHÔNG đoán: actions rỗng để Zun hỏi lại.\n'
     'QUAN TRỌNG: yêu cầu NỐI TIẾP kiểu "đổi lại đi", "hoàn tác", "xoá cái vừa tạo", "thôi trả về như cũ" '
     "vẫn LÀ hành động quản trị: dựa vào hội thoại ngay trước đó để suy ra hành động cụ thể "
     '(vd vừa đổi tên kênh "chung" thành "chat gay", chủ nói "đổi lại đi" -> '
@@ -10488,7 +10838,8 @@ ADMIN_HINT_RE = re.compile(
     r"|\bmic\b|voice|ghim|khoá|khóa|biệt danh|\bnick\b|nhắn|dọn|spam|\bpin\b"
     r"|tăng|giảm|giới hạn|tối đa|\blimit\b|\bslot\b|cho phép|chặn|\bmở\b|\bẩn\b|số người"
     r"|bất cứ ai|bất kỳ ai|\bhễ\b|mỗi khi|mỗi lần|từ giờ|lần sau|tự động|\bcanh\b|\bdặn\b|\bloa\b|\bai\b[^?]{2,40}\bthì\b"
-    r"|\bkéo\b|\blôi\b|\bbế\b|\bxách\b|\btống\b|\bđem\b|\bđẩy\b|\blùa\b|\bquăng\b)"
+    r"|\bkéo\b|\blôi\b|\bbế\b|\bxách\b|\btống\b|\bđem\b|\bđẩy\b|\blùa\b|\bquăng\b"
+    r"|chủ đề|\btopic\b|avatar|\bavt\b|ảnh đại diện|\bping\b|\btag\b|ban đầu|tên gốc)"
 )
 # MẠCH LỆNH: vừa bảo Zun làm việc trên server (hoặc Zun vừa làm xong) thì trong 10 phút, câu nối tiếp của chính người đó
 # ở kênh đó ("ngẫu nhiên đi", "cái thứ 2", "ừ làm đi") vẫn được đưa qua bộ đọc lệnh dù không có từ khoá nào.
@@ -10512,7 +10863,10 @@ _CLAIM_VERB = (r"đổi tên|đổi|tạo|xoá|xóa|khoá|khóa|mở khoá|mở 
 _CLAIM_DONE_RE = re.compile(rf"(?<!\w)(?:{_CLAIM_VERB})(?!\w)[^.!?\n]{{0,50}}?(?<!\w)(?:r|rồi|xong)(?!\w)"
                             rf"|(?<!\w)đã\s+(?:{_CLAIM_VERB})(?!\w)")
 # Câu cụt không nhắc kênh / role nào ("tạo r đó", "đổi r mà", "xong r"): chỉ tính khi đang trong mạch lệnh.
-_CLAIM_BARE_RE = re.compile(rf"^(?:(?:t|tui|tôi|tao)\s+)?(?:đã\s+)?(?:(?:{_CLAIM_VERB})\s+(?:r|rồi|xong)|(?:xong|làm)\s+(?:r|rồi))(?!\w)")
+_CLAIM_BARE_RE = re.compile(
+    rf"^(?:(?:t|tui|tôi|tao)\s+)?(?:đã\s+)?(?:(?:{_CLAIM_VERB}|bật|tắt|đá)(?:\s+(?:lại|hết|luôn|lên|xuống|ra|vào|nó|cho|chặt|kỹ|sạch)){{0,3}}\s+(?:r|rồi|xong)"
+    rf"|(?:xong|làm)\s+(?:r|rồi))(?!\w)"
+)
 _CLAIM_OBJECT_RE = re.compile(r"(?<!\w)(?:kênh|voice|role|tên|biệt danh|nick|phòng|room|mục|danh mục|quyền|tin nhắn|channel|tab)(?!\w)")
 _CLAIM_NOT_RE = re.compile(r"(?<!\w)(?:chưa|không|ko|k|đéo|đâu có|chịu|chẳng|chả)(?!\w)")
 
@@ -10538,6 +10892,38 @@ ADMIN_NO_FAKE_NOTE = (
     "là người được nhắc không có trên server / không ngồi voice (lượt này Zun không xem được danh sách đó); CẤM thuật "
     "ngữ tiếng Anh kiểu permission overwrite, manage channels, user limit. Không phải nhờ việc quản trị thì bỏ qua đoạn này.]"
 )
+
+
+GF_NO_FAKE_NOTE = (
+    "\n[Câu này có thể là em nhờ Zun làm một việc trên server (đổi tên người khác, role, kênh, voice, xoá tin, mute ai đó...). Lượt "
+    "chat này Zun KHÔNG làm việc nào như thế: việc Zun làm được cho em (đổi biệt danh của chính em) thì đã làm và báo riêng rồi. Nếu "
+    "đúng là nhờ việc như vậy thì nói thật, nhẹ nhàng 1 câu là việc đó anh chưa làm được cho em. CẤM hứa 'để anh làm', 'đổi liền "
+    "cho em'; CẤM nói như đã làm xong. Không phải nhờ việc trên server thì bỏ qua đoạn này.]"
+)
+
+
+def _admin_followup_guess(message, prompt):
+    """Câu nối tiếp quá rõ mà AI không trích ra việc nào: 'mở lại đi' ngay sau khi Zun vừa khoá một kênh."""
+    low = _nfc_low(prompt or "")
+    if len(low) > 40 or not _UNLOCK_WORD_RE.search(low) or re.search(r"mic|loa|tiếng|nhạc|cam|mồm", low):
+        return []
+    last = list(admin_action_log.get(message.channel.id) or ())[-1:]
+    if not last or time.time() - last[0][0] > ADMIN_THREAD_SECONDS or "đã khoá" not in last[0][1]:
+        return []
+    ch = _admin_last_thing(message)
+    return [{"type": "unlock_channel", "channel": ch.name if ch is not None else ""}]
+
+
+def _self_service_actions(message, actions):
+    """Người không có quyền ra lệnh (Nấm): chỉ giữ đúng việc đổi biệt danh của CHÍNH người đó."""
+    keep, me = [], str(message.author.id)
+    for action in actions or []:
+        if not isinstance(action, dict) or str(action.get("type") or "").strip().lower() != "set_nickname":
+            continue
+        target = str(action.get("target") or "").strip()
+        if target == me or _admin_norm(target) in (_ADMIN_ME_WORDS | ADMIN_AUTHOR_WORDS):
+            keep.append({**action, "target": me})
+    return keep[:1]
 
 
 def _extract_json_object(text):
@@ -10580,6 +10966,15 @@ def _admin_find_channel(guild, name, kinds=None, only=None):
         for c in pool:
             if _admin_norm(c.name) == query:
                 return c
+
+        def core(text):
+            return " ".join(re.sub(r"[^a-z0-9 ]+", " ", text).split())
+
+        bare = core(query)
+        if bare:
+            same = [c for c in pool if core(_admin_norm(c.name)) == bare]
+            if len(same) == 1:
+                return same[0]                    # chỉ khác nhau ở ký tự trang trí
         for c in pool:
             if query in _admin_norm(c.name):
                 return c
@@ -10596,7 +10991,19 @@ def _admin_find_channel(guild, name, kinds=None, only=None):
     if found:
         return found
     stripped = " ".join(w for w in name_n.split() if w not in _ADMIN_NOISE_WORDS)
-    return lookup(stripped)
+    found = lookup(stripped)
+    if found or len(name_n) < 5:
+        return found
+    digits = re.findall(r"\d+", name_n)
+    near = [
+        (difflib.SequenceMatcher(None, name_n, _admin_norm(c.name)).ratio(), c) for c in pool
+        if re.findall(r"\d+", _admin_norm(c.name)) == digits
+    ]
+    near = sorted((item for item in near if item[0] >= 0.82), key=lambda item: -item[0])
+    if near and (len(near) == 1 or near[0][0] - near[1][0] >= 0.08):
+        log.info("Tìm kênh: không có %r, lấy tên gần giống nhất %r", str(name)[:40], near[0][1].name)
+        return near[0][1]
+    return None
 
 
 def _admin_default_category(message, kind):
@@ -10642,7 +11049,78 @@ _UNLOCK_WORD_RE = re.compile(r"(?i)(?<!\w)(?:mở|mo|bỏ|bo|gỡ|go|tháo|thao)
 _MY_VOICE_RE = re.compile(r"\b(?:dang ngoi|dang voice|dang o|dang trong|cua t|cua toi|cua tao|cua tui)\b")
 
 
-def _admin_pick_channel(message, name, voice_only=False):
+ADMIN_LAST_SECONDS = 5 * 60
+_admin_last = {}                      # (id server, id người ra lệnh) -> (lúc, "channel" | "role", id): thứ Zun vừa đụng tới theo lệnh người đó
+_admin_last_sent = {}                 # (id server, id người ra lệnh) -> (lúc, tin Zun vừa nhắn hộ): để "ghim tin đó lại"
+
+
+def _admin_touch(message, kind, thing_id):
+    guild, author = getattr(message, "guild", None), getattr(message, "author", None)
+    if guild is None or author is None or not thing_id or not getattr(message, "id", 0):
+        return
+    if len(_admin_last) > 300:
+        _admin_last.clear()
+    _admin_last[(guild.id, author.id)] = (time.time(), kind, thing_id)
+
+
+def _admin_last_thing(message):
+    """Kênh Zun vừa tạo / sửa theo lệnh của chính người này trong mấy phút qua; không có (hoặc vừa rồi là role) thì None."""
+    guild, author = getattr(message, "guild", None), getattr(message, "author", None)
+    if guild is None or author is None:
+        return None
+    ts, kind, thing_id = _admin_last.get((guild.id, author.id), (0, "", 0))
+    if kind != "channel" or time.time() - ts > ADMIN_LAST_SECONDS:
+        return None
+    getter = getattr(guild, "get_channel", None)
+    return getter(thing_id) if callable(getter) else None
+
+
+def _admin_names_thing(text, thing):
+    """Trong câu có gọi tên kênh / role này không ('chat chung' ~ kênh '♡．chat-chung')."""
+    said = set(re.findall(r"[a-z0-9]+", _admin_norm(text)))
+    own = [
+        tok for tok in re.findall(r"[a-z0-9]+", _admin_norm(getattr(thing, "name", "") or ""))
+        if tok not in _ADMIN_NOISE_WORDS and len(tok) >= 2
+    ]
+    return bool(own) and any(tok in said for tok in own)
+
+
+_ADMIN_STAY_HERE_RE = re.compile(
+    r"(?i)(?:voice|phòng|kênh|chỗ)\s+(?:của\s+)?(?:t|tao|tôi|tui|mình)(?!\w)|(?:đang|dang)\s+(?:ngồi|ngoi|ở)|(?:sang|vào|vô|về|lên|xuống|qua|ra|ở)\s+đây"
+)
+
+
+def _admin_prefer_last(message, name, found, voice_only=False):
+    """Câu nối tiếp không nói kênh nào ('khoá lại', 'ẩn kênh đó đi') ngay sau khi vừa tạo / sửa một kênh: là nói kênh đó,
+    không phải kênh đang nhắn. Nói 'kênh này', hoặc gọi tên kênh đang nhắn, thì vẫn là kênh đang nhắn."""
+    last = _admin_last_thing(message)
+    if last is None or last.id == getattr(found, "id", 0) or (voice_only and not _is_voice_channel(last)):
+        return found
+    said = getattr(message, "content", "") or ""
+    if _HERE_CHANNEL_RE.search(said) or _ADMIN_STAY_HERE_RE.search(said):
+        return found
+    name_n = _admin_norm(name)
+    my_voice = getattr(getattr(message.author, "voice", None), "channel", None)
+    default_ids = {getattr(message.channel, "id", 0), getattr(my_voice, "id", 0)} - {0}
+    if name_n and name_n not in ADMIN_HERE_WORDS and getattr(found, "id", 0) not in default_ids:
+        return found                                  # họ gọi tên một kênh khác: theo đúng tên đó
+    if found is not None and _admin_names_thing(said, found):
+        return found                                  # gọi đúng tên kênh đang nhắn / voice đang ngồi
+    log.info("Lệnh không nói kênh nào: lấy kênh vừa đụng tới %r thay cho %r", last.name, getattr(found, "name", None))
+    return last
+
+
+def _admin_pick_channel(message, name, voice_only=False, follow=False):
+    """Như _admin_pick_channel_raw; follow=True thì câu nối tiếp không nói kênh nào sẽ nhắm vào kênh vừa tạo / sửa."""
+    found = _admin_pick_channel_raw(message, name, voice_only)
+    if follow:
+        found = _admin_prefer_last(message, name, found, voice_only)
+        if found is not None:
+            _admin_touch(message, "channel", found.id)
+    return found
+
+
+def _admin_pick_channel_raw(message, name, voice_only=False):
     """Kênh cho một lệnh: theo tên; bỏ trống / 'kênh này' = kênh đang nhắn; lệnh chỉ dành cho voice mà đang nhắn ở
     kênh text thì lấy voice người ra lệnh đang ngồi. Không ra thì None."""
     here = message.channel
@@ -10680,8 +11158,67 @@ ADMIN_ALL_TARGET_WORDS = ADMIN_EVERYONE_WORDS | {
 }
 VOICE_ALL_DONE = {
     "voice_kick": "đã đá", "voice_mute": "đã tắt mic", "voice_unmute": "đã mở mic",
-    "voice_deafen": "đã chặn nghe", "voice_undeafen": "đã mở nghe",
+    "voice_deafen": "đã chặn nghe", "voice_undeafen": "đã mở nghe", "voice_move": "đã kéo",
 }
+_ADMIN_EXCEPT_RE = re.compile(r"(?i)(?:ngoại trừ|ngoai tru|trừ|chừa)\s+(.+)$", re.S)
+_ADMIN_EXCEPT_SPLIT_RE = re.compile(r"(?i)\s*(?:,|&|\+|(?<!\w)(?:với|voi|và|vs|cùng|cung|va)(?!\w))\s*")
+_ADMIN_EXCEPT_TAIL_RE = re.compile(r"(?i)(?:\s+(?:ra|thôi|thoi|nha|nhé|nhe|đi|di|hết|nhá|ạ|á|luôn|lun))+\s*[.!?]*$")
+_ADMIN_ME_WORDS = {"t", "tao", "toi", "tui", "minh", "tau", "to", "anh", "em"}
+
+
+async def _admin_spared(message, action):
+    """Những người được chừa lại trong lệnh cả phòng ('kick hết trừ t với nấm'): lấy từ tham số except VÀ từ chính câu nói.
+    Có một cái tên không biết là ai thì báo lỗi luôn, thà chưa làm còn hơn đá nhầm người được chừa."""
+    names = action.get("except") or action.get("exclude") or []
+    names = [names] if isinstance(names, (str, int)) else list(names)
+    said = getattr(message, "content", "") or ""
+    spared = set()
+    cut = _ADMIN_EXCEPT_RE.search(said)
+    if cut:
+        tail = cut.group(1)
+        spared.update(int(uid) for uid in re.findall(r"<@!?(\d{15,20})>", tail))
+        tail = _ADMIN_EXCEPT_TAIL_RE.sub("", re.sub(r"<[@#][!&]?\d+>", " ", tail))
+        names += [piece for piece in _ADMIN_EXCEPT_SPLIT_RE.split(tail) if piece.strip()]
+    for raw in names[:12]:
+        piece = _ADMIN_EXCEPT_TAIL_RE.sub("", str(raw)).strip()
+        piece_n = _admin_norm(piece)
+        if not piece_n:
+            continue
+        if piece_n in _ADMIN_ME_WORDS or piece_n in ADMIN_AUTHOR_WORDS:
+            spared.add(message.author.id)
+            continue
+        if re.fullmatch(r"\d{15,20}", piece):
+            spared.add(int(piece))
+            continue
+        if len(piece_n.split()) > 4:
+            continue                                  # cả một vế câu dài, không phải tên người
+        person = await _admin_find_member(message, piece, prefer_voice=True)
+        if person is None:
+            raise LookupError(f'không biết "{piece}" là ai để chừa lại nên CHƯA đụng tới ai cả; tag thẳng người cần chừa')
+        spared.add(person.id)
+    return spared
+
+
+def _voice_stuck_members(message, target, a_type):
+    """'mở mic lại đi' không nói ai (AI hay điền đại người ra lệnh, mà người đó có bị tắt đâu): những người ĐANG bị tắt mic / loa."""
+    author = message.author
+    aimed = str(target or "").strip()
+    if aimed and not (aimed == str(author.id) or _admin_norm(aimed) in ADMIN_AUTHOR_WORDS):
+        return []
+    field = "mute" if a_type == "voice_unmute" else "deaf"
+    own = getattr(author, "voice", None)
+    if own is not None and getattr(own, field, False):
+        return []                                     # chính người ra lệnh đang bị tắt: mở cho họ như thường
+    room = getattr(own, "channel", None)
+
+    def scan(rooms):
+        return [
+            m for ch in rooms for m in list(getattr(ch, "members", None) or [])
+            if not m.bot and m.id != author.id and getattr(getattr(m, "voice", None), field, False)
+        ]
+
+    found = scan([room]) if room is not None else []
+    return (found or scan(list(getattr(message.guild, "voice_channels", None) or [])))[:15]
 
 
 def _admin_is_everyone(target, action=None):
@@ -10698,11 +11235,23 @@ async def _voice_everyone(message, action, a_type, reason):
     if ch is None:
         raise LookupError("không biết kênh voice nào, người bảo đang không ngồi voice: cần nói tên kênh voice")
     author = message.author
-    include_self = _admin_flag(action.get("include_self")) is True
+    moving = a_type == "voice_move"                       # kéo cả đám VỀ kênh ch; mấy việc kia là làm với người đang ngồi TRONG ch
+    include_self = _admin_flag(action.get("include_self")) is True or moving
     bot_id = bot.user.id if bot.user else 0
-    inside = [m for m in list(getattr(ch, "members", []) or []) if m.id != bot_id]
+    spared = await _admin_spared(message, action)
+    if moving:
+        source = None
+        if str(action.get("from") or "").strip():
+            source = _admin_find_channel(message.guild, action.get("from"), only=_is_voice_channel)
+        rooms = [source] if source is not None and source.id != ch.id else [c for c in message.guild.voice_channels if c.id != ch.id]
+        inside = [m for room in rooms for m in list(getattr(room, "members", []) or []) if m.id != bot_id]
+    else:
+        inside = [m for m in list(getattr(ch, "members", []) or []) if m.id != bot_id]
     kept, done, failed = [], [], []
     for member in inside:
+        if member.id in spared:
+            kept.append("người ra lệnh" if member.id == author.id else plain_name(member.display_name) + " (được dặn chừa lại)")
+            continue
         if member.id == author.id and not include_self:
             kept.append("người ra lệnh")
             continue
@@ -10711,7 +11260,9 @@ async def _voice_everyone(message, action, a_type, reason):
             continue
         try:
             rule_expect(message.guild.id, member.id, a_type)
-            if a_type == "voice_kick":
+            if moving:
+                await member.move_to(ch, reason=reason)
+            elif a_type == "voice_kick":
                 await member.move_to(None, reason=reason)
             elif a_type in ("voice_mute", "voice_unmute"):
                 await member.edit(mute=a_type == "voice_mute", reason=reason)
@@ -10722,11 +11273,13 @@ async def _voice_everyone(message, action, a_type, reason):
             failed.append(plain_name(member.display_name))
         except discord.HTTPException:
             failed.append(plain_name(member.display_name))
+    if not done and not failed and moving:
+        raise LookupError(f"không có ai đang ngồi voice khác để kéo về {ch.name}" + (f" (chỉ có {', '.join(kept)})" if kept else ""))
     if not done and not failed:
         raise LookupError(f"voice {ch.name} không có ai khác để làm việc đó" + (f" (chỉ có {', '.join(kept)})" if kept else " (đang trống)"))
     if not done:
         raise LookupError(f"không làm được với ai trong voice {ch.name}: t thiếu quyền (Move Members / Mute Members) hoặc role của họ cao hơn t")
-    said = f"✅ {VOICE_ALL_DONE[a_type]} {len(done)} người trong voice {ch.name}: {', '.join(done[:12])}"
+    said = f"✅ {VOICE_ALL_DONE[a_type]} {len(done)} người {'sang' if moving else 'trong'} voice {ch.name}: {', '.join(done[:12])}"
     if failed:
         said += f"; KHÔNG làm được với {', '.join(failed[:8])} (thiếu quyền hoặc role họ cao hơn)"
     if kept:
@@ -10848,6 +11401,7 @@ async def purge_or_own(message, check, limit=200, after=None):
 _reply_vanish = set()                # id tin ra lệnh đã bị xoá theo yêu cầu: câu báo của Zun tự biến mất sau vài giây
 _ADMIN_NAME_LEAD_RE = re.compile(r"^(?:thang|con|dua|ban|thk|tk|ong|ba|anh|chi|em|be|nguoi ten|ten)\s+")
 _NICK_RESTORE_WORD_RE = re.compile(r"cũ|ban đầu|lúc đầu|trước|gốc|hoàn tác|như xưa|\bundo\b", re.IGNORECASE)
+_NICK_ORIGIN_RE = re.compile(r"ban đầu|lúc đầu|gốc|mặc định|tên thật|tên acc|tên tài khoản|nguyên bản", re.IGNORECASE)
 _NICK_NAMED_RE = re.compile(
     r"(?:thành|sang)\s+[\"'“”‘’`]?([^\"'“”‘’`\n]{1,32}?)[\"'“”‘’`]?(?:\s+(?:đi|nha|nhé|nhe|nào|coi|xem))?\s*$", re.IGNORECASE
 )
@@ -10880,7 +11434,15 @@ def _known_real_names(member):
         names.add(_admin_norm(record["real"]))
     if member.id in RESPECTED:
         names.add(_admin_norm(RESPECTED[member.id][0]))
+    if member.id in (GIRLFRIEND_ID, GIRLFRIEND_ID2):
+        names.update({"nam", "tieu nam", "be nam"})
     return names - {""}
+
+
+_ADMIN_GF_WORDS = {
+    "vo t", "vo tao", "vo toi", "vk t", "vk tao", "ny t", "ny tao", "ny toi", "nguoi yeu t", "nguoi yeu tao", "nguoi yeu toi",
+    "bx t", "vo", "vk", "ba xa t",
+}
 
 
 def _admin_match_member(members, name_n, prefer_voice=False):
@@ -10911,7 +11473,16 @@ def _admin_match_member(members, name_n, prefer_voice=False):
         for m in members:
             if level(m):
                 return m
+    by_real = [m for m in members if any(name_n in real.split() for real in _known_real_names(m))]
+    if len(by_real) == 1:
+        return by_real[0]                             # "mai" -> người có tên thật "Lý Mai" (chỉ nhận khi không trùng ai)
+    head, _, rest = name_n.partition(" ")
+    if rest and head in _ADMIN_CALL_WORDS:
+        return _admin_match_member(members, rest, prefer_voice)   # "con mai", "thang huy", "ba vy"
     return None
+
+
+_ADMIN_CALL_WORDS = {"thang", "con", "ong", "ba", "anh", "chi", "em", "be", "dua", "cu", "bro", "ban", "co", "chu", "nhoc", "may"}
 
 
 async def _admin_find_member(message, name, prefer_voice=False):
@@ -10927,6 +11498,11 @@ async def _admin_find_member(message, name, prefer_voice=False):
         return me
     if name_n in ADMIN_AUTHOR_WORDS and hasattr(message.author, "edit"):
         return message.author
+    if name_n in _ADMIN_GF_WORDS and is_owner(message.author):
+        for gf_id in (GIRLFRIEND_ID, GIRLFRIEND_ID2):
+            gf = guild.get_member(gf_id) if gf_id else None
+            if gf is not None:
+                return gf                                 # "vợ t", "ny t" của boss = Nấm
     digits = re.sub(r"\D", "", name or "")
     if digits:
         member = guild.get_member(int(digits))
@@ -11104,6 +11680,7 @@ async def _run_admin_action(message, action):
         name = str(action.get("name") or "").strip() or "role mới"
         color = _admin_parse_color(action.get("color"))
         role = await guild.create_role(name=name, colour=color or discord.Colour.default(), reason=reason)
+        _admin_touch(message, "role", role.id)
         return f"✅ đã tạo role {role.name}"
     if a_type == "edit_role":
         wanted_name = action.get("name") or action.get("role")
@@ -11153,6 +11730,7 @@ async def _run_admin_action(message, action):
             raise LookupError(f'chưa rõ muốn sửa gì ở role "{role.name}": màu, tên, icon hay cho hiện riêng một nhóm')
         old_name = role.name
         await role.edit(reason=reason, **changes)
+        _admin_touch(message, "role", role.id)
         return f"✅ đã sửa role {old_name}: " + ", ".join(done)
     if a_type == "delete_role":
         role = _admin_find_role(guild, action.get("name"))
@@ -11191,18 +11769,24 @@ async def _run_admin_action(message, action):
                     await ch.set_permissions(author, reason=reason, **allow)
             except discord.HTTPException:
                 pass
+        _admin_touch(message, "channel", ch.id)
         where = f' trong mục "{category.name}"' if category else " (nằm ngoài mọi mục, trên đầu danh sách kênh)"
         return f"✅ đã tạo kênh {'thoại' if kind == 'voice' else 'chat'} {ch.name}{where} <#{ch.id}>"
     if a_type == "delete_channel":
         ch = _admin_find_channel(guild, action.get("name"))
         if ch is None:
             raise LookupError(f'không có kênh tên "{action.get("name")}"')
+        kind = "category" if isinstance(ch, discord.CategoryChannel) else "voice" if _is_voice_channel(ch) else "text"
+        _admin_last_deleted[message.channel.id] = (time.time(), ch.name, kind, getattr(getattr(ch, "category", None), "name", "") or "")
         await ch.delete(reason=reason)
         return f"✅ đã xoá kênh {ch.name}"
     if a_type == "rename_channel":
         ch = _admin_channel_or_here(message, action.get("name"))
+        if not action.get("exact"):
+            ch = _admin_prefer_last(message, action.get("name"), ch)
         if ch is None:
             raise LookupError(f'không có kênh tên "{action.get("name")}"')
+        _admin_touch(message, "channel", ch.id)
         new_name = str(action.get("new_name") or "").strip()
         quoted = new_name and re.search(r"[\"'“”‘’`]\s*" + re.escape(new_name) + r"\s*[\"'“”‘’`]", message.content or "")
         if new_name and not quoted and _admin_norm(new_name) in ADMIN_AUTHOR_NAME_WORDS:
@@ -11220,6 +11804,7 @@ async def _run_admin_action(message, action):
         if ch is None or category is None:
             raise LookupError("không thấy kênh hoặc danh mục")
         await ch.edit(category=category, reason=reason)
+        _admin_touch(message, "channel", ch.id)
         return f"✅ đã chuyển {ch.name} vào {category.name}"
     if a_type in {"delete_messages", "purge"}:
         truthy = (True, "true", "True", 1)
@@ -11358,6 +11943,19 @@ async def _run_admin_action(message, action):
     if a_type in {"voice_mute", "voice_unmute", "voice_deafen", "voice_undeafen", "voice_kick"}:
         if _admin_is_everyone(target, action):
             return await _voice_everyone(message, action, a_type, reason)
+        if a_type in {"voice_unmute", "voice_undeafen"}:
+            stuck = _voice_stuck_members(message, target, a_type)
+            if stuck:
+                opened = []
+                for person in stuck:
+                    rule_expect(guild.id, person.id, a_type)
+                    if a_type == "voice_unmute":
+                        await person.edit(mute=False, reason=reason)
+                    else:
+                        await person.edit(deafen=False, reason=reason)
+                    opened.append(plain_name(person.display_name))
+                thing = "mic" if a_type == "voice_unmute" else "loa"
+                return f"✅ đã mở lại {thing} cho {len(opened)} người đang bị tắt: {', '.join(opened)}"
         member = await need_member()
         if member.voice is None or member.voice.channel is None:
             raise LookupError(f"{member.display_name} đang không ở trong voice")
@@ -11376,6 +11974,8 @@ async def _run_admin_action(message, action):
         await member.move_to(None, reason=reason)
         return f"✅ đã đá {member.display_name} khỏi voice"
     if a_type == "voice_move":
+        if _admin_is_everyone(target, action):
+            return await _voice_everyone(message, action, a_type, reason)
         member = await need_member()
         if member.voice is None or member.voice.channel is None:
             sure = bool(re.search(r"\d{15,}", str(target))) or any(m.id == member.id for m in message.mentions)
@@ -11414,6 +12014,13 @@ async def _run_admin_action(message, action):
                 asked, restore = named.group(1).strip(), False
         if restore:
             known, nick = take_old_nick(guild.id, member.id)
+            if not known and _NICK_ORIGIN_RE.search(message.content or ""):
+                # Không còn nhớ tên trước đó, mà họ bảo về "tên gốc / ban đầu": bỏ biệt danh,
+                # Discord hiện lại tên tài khoản.
+                if not member.nick:
+                    raise LookupError(f"{who} đang không có biệt danh nào, tên đang hiện '{member.display_name}' đã là tên gốc rồi")
+                await member.edit(nick=None, reason=reason)
+                return f"✅ đã bỏ biệt danh '{old_shown}' của {who}, giờ hiện lại tên gốc '{member.name}'"
             if not known:
                 raise AdminNeedsAnswer(
                     f"không còn nhớ tên cũ của {who} (lần đổi trước Zun chưa kịp ghi lại), cần người ta nói thẳng cái tên muốn đổi",
@@ -11422,6 +12029,9 @@ async def _run_admin_action(message, action):
                 )
             await member.edit(nick=nick, reason=reason)
             return f"✅ đã trả tên của {who} từ '{old_shown}' về như cũ là '{nick or member.name}'"
+        literal = re.search(r"(?:thành|sang|là)\s*[\"“”‘’`']([^\"“”‘’`'\n]{1,32})[\"“”‘’`']", message.content or "")
+        if literal and asked:
+            asked = literal.group(1).strip()          # để trong ngoặc kép là lấy ĐÚNG chữ đó (AI hay tự đổi "t" thành tên người bảo)
         nick = asked[:32] or None
         borrowed = False
         quoted = nick and re.search(r"[\"'“”‘’`]\s*" + re.escape(nick) + r"\s*[\"'“”‘’`]", message.content or "")
@@ -11432,12 +12042,17 @@ async def _run_admin_action(message, action):
         await member.edit(nick=nick, reason=reason)
         if (old_nick or None) != nick:
             remember_old_nick(guild.id, member.id, old_nick)
+            _admin_last_nick[message.channel.id] = (time.time(), member.id)
         if nick:
             tail = " (lấy đúng tên của người vừa bảo)" if borrowed or nick == message.author.display_name else ""
             return f"✅ đã đổi tên của {who} từ '{old_shown}' thành '{nick}'{tail}"
         return f"✅ đã xoá biệt danh của {who}, giờ hiện tên gốc '{member.name}'"
     if a_type in {"pin_message", "unpin_message"}:
         ref_msg = await _resolve_ref_message(message)
+        if ref_msg is None:
+            sent_at, sent = _admin_last_sent.get((guild.id, message.author.id), (0, None))
+            if sent is not None and time.time() - sent_at < ADMIN_THREAD_SECONDS:
+                ref_msg = sent                                # "ghim tin đó lại" ngay sau khi Zun vừa nhắn hộ một tin
         if ref_msg is None:
             raise LookupError("reply vào tin cần ghim/bỏ ghim rồi nói lại")
         if a_type == "pin_message":
@@ -11446,12 +12061,21 @@ async def _run_admin_action(message, action):
         await ref_msg.unpin(reason=reason)
         return "✅ đã bỏ ghim tin đó"
     if a_type in {"lock_channel", "unlock_channel"}:
-        ch = _admin_pick_channel(message, action.get("channel"))
+        ch = _admin_pick_channel(message, action.get("channel"), follow=True)
         if ch is None:
             raise LookupError(f'không có kênh tên "{action.get("channel")}"')
         locking = a_type == "lock_channel"
         if _UNLOCK_WORD_RE.search(message.content or ""):
             locking = False                                   # AI lỡ trích "mở khoá" thành khoá: theo đúng chữ người ta nói
+        elif not locking and getattr(message, "id", 0) and not re.search(r"(?i)mở|unlock|bỏ|gỡ|tháo|thôi|\bmo\b", message.content or ""):
+            asked = [
+                m.get("content") for m in list(memory[(message.channel.id, message.author.id)])[-4:]
+                if m.get("role") == "user" and isinstance(m.get("content"), str)
+            ]
+            while asked and asked[-1].strip() and asked[-1].strip() in (message.content or ""):
+                asked.pop()                                   # chính tin đang xử lý (đã được ghi vào trí nhớ trước)
+            if asked and re.search(r"(?<!\w)(?:khoa|lock)(?!\w)", norm_vn(asked[-1])) and not _UNLOCK_WORD_RE.search(asked[-1]):
+                locking = True                                # câu trả lời nối ("kênh này") cho lệnh KHOÁ vừa nói, AI lỡ lật thành mở
         voice = _is_voice_channel(ch)
         field = "connect" if voice else "send_messages"      # voice: chặn VÀO; text: chặn NHẮN
         overwrite = ch.overwrites_for(guild.default_role)
@@ -11467,9 +12091,10 @@ async def _run_admin_action(message, action):
                     await ch.set_permissions(holder, overwrite=None if held.is_empty() else held, reason=reason)
             return f"✅ đã mở lại {label}, " + ("ai cũng vào được" if voice else "mọi người nhắn lại được")
         people = []
-        if voice and _admin_flag(action.get("keep_inside"), True):
-            people += [m for m in getattr(ch, "members", []) if not m.bot]
         allow_list = action.get("allow") or []
+        only_named = bool(allow_list) and bool(re.search(r"(?i)(?<!\w)(?:chỉ|mỗi|riêng)(?!\w)", message.content or ""))
+        if voice and _admin_flag(action.get("keep_inside"), True) and not only_named:
+            people += [m for m in getattr(ch, "members", []) if not m.bot]
         for raw_name in ([allow_list] if isinstance(allow_list, (str, int)) else list(allow_list))[:10]:
             found = await _admin_find_member(message, str(raw_name))
             if found is not None:
@@ -11493,7 +12118,7 @@ async def _run_admin_action(message, action):
             said += f" (role {', '.join(leaks[:4])} được cho riêng ở kênh này nên vẫn " + ("vào" if voice else "nhắn") + " được)"
         return said
     if a_type == "voice_limit":
-        ch = _admin_pick_channel(message, action.get("channel"), voice_only=True)
+        ch = _admin_pick_channel(message, action.get("channel"), voice_only=True, follow=True)
         if ch is None:
             if str(action.get("channel") or "").strip():
                 raise LookupError(f'không có kênh voice tên "{action.get("channel")}"')
@@ -11509,7 +12134,7 @@ async def _run_admin_action(message, action):
             return f"✅ đã bỏ giới hạn số người của voice {ch.name} ({before})"
         return f"✅ đã đặt voice {ch.name} tối đa {limit} người ({before})"
     if a_type == "channel_permission":
-        ch = _admin_pick_channel(message, action.get("channel"))
+        ch = _admin_pick_channel(message, action.get("channel"), follow=True)
         if ch is None:
             raise LookupError(f'không có kênh tên "{action.get("channel")}"')
         wanted = action.get("permissions") or action.get("permission") or []
@@ -11584,8 +12209,41 @@ async def _run_admin_action(message, action):
         text = str(action.get("content") or "").strip()
         if not text:
             raise LookupError("thiếu nội dung cần nhắn")
-        await ch.send(text[:1500])
+        for raw_name in re.findall(r"\{tag:([^{}]{1,40})\}", text):
+            person = await _admin_find_member(message, raw_name.strip())
+            if person is None:
+                raise LookupError(f'không tìm thấy ai tên "{raw_name.strip()}" để tag, tag thẳng người đó cho chắc')
+            text = text.replace("{tag:" + raw_name + "}", f"<@{person.id}>")
+        sent = await ch.send(text[:1500])
+        if sent is not None and getattr(message, "id", 0):
+            _admin_last_sent[(guild.id, message.author.id)] = (time.time(), sent)
         return f"✅ đã nhắn vào #{ch.name}"
+    if a_type == "rename_server":
+        new_name = re.sub(r"\s+", " ", str(action.get("new_name") or action.get("name") or "")).strip()[:100]
+        if len(new_name) < 2:
+            raise LookupError("chưa biết đổi tên server thành gì")
+        if not is_owner(message.author):
+            raise LookupError("đổi tên cả server thì chỉ boss bảo t mới làm")
+        old_name = message.guild.name
+        await message.guild.edit(name=new_name, reason=reason)
+        return f'✅ đã đổi tên server từ "{old_name}" thành "{new_name}"'
+    if a_type == "set_topic":
+        ch = _admin_pick_channel(message, action.get("channel"), follow=True)
+        if ch is None:
+            raise LookupError(f'không có kênh tên "{action.get("channel")}"')
+        if not isinstance(ch, discord.TextChannel):
+            raise LookupError(f"{ch.name} không phải kênh chat nên không có chủ đề để đặt")
+        topic = re.sub(r"\s+", " ", str(action.get("topic") or "")).strip()[:1000]
+        await ch.edit(topic=topic or None, reason=reason)
+        return f'✅ đã đặt chủ đề kênh #{ch.name} là "{topic}"' if topic else f"✅ đã xoá chủ đề kênh #{ch.name}"
+    if a_type == "show_avatar":
+        member = await _admin_find_member(message, str(target or message.author.id))
+        if member is None:
+            raise LookupError(f'không tìm thấy ai tên "{target}", tag thẳng người đó cho chắc')
+        link = getattr(getattr(member, "display_avatar", None), "url", "")
+        if not link:
+            raise LookupError(f"không lấy được ảnh đại diện của {plain_name(member.display_name)}")
+        return f"✅ avatar của {plain_name(member.display_name)}: {link}"
     if a_type == "slowmode":
         ch = _admin_find_channel(guild, action.get("channel"), kinds=discord.TextChannel) or message.channel
         seconds = 0
@@ -11599,6 +12257,331 @@ async def _run_admin_action(message, action):
 
 
 ADMIN_PARSE_TIMEOUT = 25
+_admin_parse_failed = set()           # id những tin mà bộ đọc lệnh nghẽn hẳn (không phải "đọc ra là không có lệnh")
+_ADMIN_SAYS_ME_RE = re.compile(r"(?<!\w)(?:t|tao|tôi|toi|tui|mình|minh|tau|tớ)(?!\w)")
+_ADMIN_SAYS_BOT_RE = re.compile(r"(?<!\w)(?:m|mày|may|mi|mài|bot|zun)(?!\w)")
+_ADMIN_NAME_LEADS = set("thang thk thg tk con dua be ba ong anh chi em ban cau lao mu co chu".split())
+_ADMIN_NAME_SKIP = set("nay do kia ay nao nguoi bot zun no minh ta t m may tao toi tui ai gi j dau the nha nhe di a oi".split())
+_ADMIN_PURGE_WORD_RE = re.compile(r"(?i)tin|chat|spam|nhắn|nhan|message|msg|đoạn|dòng|câu|link|ảnh|xoá|xóa|xoa|\bdel|clear|\d")
+_ADMIN_DECOR = ("✦", "♡", "☆", "✿", "❀", "⋆", "✧")
+_ADMIN_ACT_VN = {
+    **_RULE_ACT_VN, "create_role": "tạo role", "edit_role": "sửa role", "delete_role": "xoá role", "create_channel": "tạo kênh",
+    "delete_channel": "xoá kênh", "rename_channel": "đổi tên kênh", "move_channel": "chuyển kênh", "slowmode": "đặt chế độ chậm",
+    "create_invite": "tạo link mời", "delete_messages": "xoá tin nhắn", "purge": "xoá tin nhắn", "pin_message": "ghim tin",
+    "unpin_message": "bỏ ghim tin", "lock_channel": "khoá kênh", "unlock_channel": "mở khoá kênh", "voice_limit": "đặt số người tối đa",
+    "channel_permission": "chỉnh quyền của kênh", "set_topic": "đặt chủ đề kênh", "rename_server": "đổi tên server", "unban": "gỡ ban", "mute": "cho im",
+    "unmute": "gỡ timeout",
+}
+MIXED_VOICE_RULE = (
+    "[Zun vừa làm theo lời người đang nhắn: có việc xong, có việc CHƯA làm được; kết quả thật của từng việc ghi ở cuối tin. Nhắn 1 "
+    "câu ngắn như người bình thường đang chat, đúng xưng hô với người đó: nói cái nào xong, cái nào chưa và vì sao. Giữ đúng tên "
+    "người / kênh / role / quyền có trong kết quả. CẤM nói là xong hết, cấm bịa lý do khác, không dấu tích, không gạch chéo đỏ, "
+    "không giọng thông báo của máy, không thuật ngữ tiếng Anh, không hỗn với boss.]"
+)
+
+
+def _admin_named_members(message, prompt):
+    """Những người được nhắc bằng TÊN (không tag) trong câu lệnh: 'thằng huy', 'bà vy', 'nấm'. Không tính người ra lệnh và Zun.
+    Xếp theo thứ tự xuất hiện trong câu."""
+    guild = message.guild
+    bot_id = bot.user.id if bot.user else 0
+    bare = re.sub(r"<[@#][!&]?\d+>|<a?:\w+:\d+>", " ", prompt or "")
+    words = re.findall(r"[a-z0-9]+", _admin_norm(bare))
+    exact = set(re.findall(r"\w+", _nfc_low(bare)))
+    text = " " + " ".join(words) + " "
+    pool = [m for m in list(getattr(guild, "members", None) or []) if m.id not in (message.author.id, bot_id)]
+    found, spots = [], {}
+    for member in pool:
+        raws = [(people_memory.get(str(member.id)) or {}).get("real") or ""]
+        if member.id in RESPECTED:
+            raws.append(RESPECTED[member.id][0])
+        if member.id in (GIRLFRIEND_ID, GIRLFRIEND_ID2):
+            raws.append("nấm")
+        for raw in raws:
+            name = _admin_norm(raw)
+            at = text.find(f" {name} ") if len(name) >= 2 else -1
+            if at < 0:
+                continue
+            if len(name) <= 3 and not set(re.findall(r"\w+", _nfc_low(raw))) <= exact:
+                continue                              # tên ngắn ("an") phải đúng cả dấu, kẻo dính chữ "ăn"
+            if member.id not in spots:
+                found.append(member)
+                spots[member.id] = at
+    for index, word in enumerate(words[:-1]):
+        if word not in _ADMIN_NAME_LEADS:
+            continue
+        for size in (2, 1):
+            cand = " ".join(words[index + 1:index + 1 + size])
+            if len(cand) < 2 or cand.split()[0] in _ADMIN_NAME_SKIP:
+                continue
+            hit = next((m for m in pool if cand in (_admin_norm(m.display_name), _admin_norm(m.name))), None)
+            if hit is None and len(cand) >= 3:
+                hit = next((
+                    m for m in pool
+                    if any(cand in re.findall(r"[a-z0-9]+", shown) for shown in (_admin_norm(m.display_name), _admin_norm(m.name)))
+                ), None)
+            if hit is not None:
+                if hit.id not in spots:
+                    found.append(hit)
+                    spots[hit.id] = text.find(f" {cand} ")
+                break
+    found.sort(key=lambda m: spots.get(m.id, 0))
+    return found
+
+
+_admin_last_done = {}                 # id kênh -> (lúc làm, [các việc vừa làm XONG thật, dạng dict])
+_admin_last_nick = {}                 # id kênh -> (lúc đổi, id người Zun vừa đổi biệt danh)
+_admin_last_deleted = {}              # id kênh ra lệnh -> (lúc xoá, tên, loại, mục) của kênh Zun vừa xoá
+_ADMIN_SEND_WORD_RE = re.compile(
+    r"(?<!\w)(?:gửi|gui|nhắn|nhan|nói|noi|bảo|bao|kêu|keu|gọi|goi|ping|tag|thông báo|thong bao|đăng|dang|viết|viet|chào|chao|chúc|chuc|"
+    r"hú|réo|nhắc|nhac|rủ|mời|send|say|báo|rao|spam|đọc|ghi|hỏi|trả lời|rep|reply|kể|khen|chửi|cảm ơn|xin lỗi)(?!\w)"
+)
+_ADMIN_MOVE_WORD_RE = re.compile(
+    r"(?<!\w)(?:kéo|keo|chuyển|chuyen|đưa|dua|lôi|loi|bế|xách|xach|move|đem|quăng|tống|đẩy|lùa|dắt|gom|dời|ném|vào luôn|sang luôn|qua luôn)(?!\w)"
+)
+_ADMIN_DURATION_RE = re.compile(r"(?<!\w)(\d{1,4})\s*(phút|phut|ph|p|giờ|gio|tiếng|tieng|h|ngày|ngay)(?!\w)")
+_ADMIN_SEND_TO_RE = re.compile(
+    r"(?is)^\W*(?:(?:ê|e|zun|bot|m|mày|may)[\s,]+)?(?:gửi|gui|nhắn|nhan|đăng|dang|viết|viet|thông báo|thong bao|báo)\s+"
+    r"(?:(?:tin|câu|thông báo|thong bao|1 tin|một tin)\s+)?(?:vào|vao|vô|lên|len|qua|sang|ở|tại|trong)\s+"
+    r"(?:kênh\s+|kenh\s+|chat\s+|#)?(.{1,40}?)\s*[:：]\s*(\S.*)$"
+)
+
+
+def _admin_send_guess(message, prompt):
+    """'gửi vào kênh thông báo: tối nay 8h họp nha mọi người': câu đã quá rõ, không phụ thuộc AI có trích ra hay không."""
+    found = _ADMIN_SEND_TO_RE.match(re.sub(r"<@!?\d+>", " ", prompt or "").strip())
+    if not found or message.guild is None:
+        return []
+    ch = _admin_find_channel(message.guild, found.group(1), discord.TextChannel)
+    content = found.group(2).strip()
+    if ch is None or not content:
+        return []
+    return [{"type": "send_message", "channel": ch.name, "content": content[:1800]}]
+_ADMIN_INVERSE = {
+    "remove_role": ("add_role", r"gắn lại|gan lai|trả lại|tra lai|cho lại|cho lai|thêm lại|them lai|cấp lại|cap lai|gắn vào lại"),
+    "add_role": ("remove_role", r"gỡ lại|go lai|gỡ đi|go di|gỡ ra|go ra|thu lại|thu lai|lấy lại|lay lai|tước|bỏ ra|bo ra"),
+    "lock_channel": ("unlock_channel", r"mở lại|mo lai|mở ra|mo ra|mở khoá|mở khóa|mo khoa|bỏ khoá|bỏ khóa|bo khoa"),
+    "unlock_channel": ("lock_channel", r"khoá lại|khóa lại|khoa lai|đóng lại|dong lai"),
+    "timeout": ("untimeout", r"bỏ mute|bo mute|gỡ mute|go mute|unmute|thả ra|tha ra|tha cho|mở mồm|cho nói lại"),
+    "voice_mute": ("voice_unmute", r"mở mic|mo mic|bật mic|bat mic|mở lại|mo lai|bật lại|bat lai"),
+    "voice_unmute": ("voice_mute", r"tắt lại|tat lai|tắt mic lại|tat mic lai"),
+    "voice_deafen": ("voice_undeafen", r"mở loa|mo loa|bật loa|bat loa|mở lại|mo lai|bật lại|bat lai"),
+    "ban": ("unban", r"gỡ ban|go ban|unban|bỏ ban|bo ban"),
+}
+_ADMIN_INVERSE_KEEP = ("target", "role", "roles", "channel", "name")
+
+
+def _admin_inverse_guess(message, prompt, actions):
+    """'gắn lại đi' ngay sau khi vừa gỡ role của ai đó: việc cần làm là lật ngược đúng việc vừa làm. AI trích ra việc khác thì sửa."""
+    text = re.sub(r"<@!?\d+>", " ", _nfc_low(prompt or "")).strip()
+    if not text or len(text) > 30 or len(text.split()) > 6 or message.mentions[1:]:
+        return actions
+    last = _admin_last_done.get(message.channel.id)
+    if not last or time.time() - last[0] > ADMIN_THREAD_SECONDS or not last[1]:
+        return actions
+    kinds = {str(a.get("type") or "").strip().lower() for a in last[1]}
+    if len(kinds) != 1:
+        return actions
+    kind = next(iter(kinds))
+    pair = _ADMIN_INVERSE.get(kind)
+    if not pair or not re.search(rf"(?<!\w)(?:{pair[1]})(?!\w)", text):
+        return actions
+    other = r"tên|ten|nick|biệt danh|tin nhắn|(?<!\w)tin(?!\w)|ghim|chủ đề|slowmode|avatar"
+    if kind in ("add_role", "remove_role"):
+        other += r"|kênh|voice|mic|loa|phòng"
+    elif kind in ("lock_channel", "unlock_channel"):
+        other += r"|mic|loa|role"
+    elif kind.startswith("voice_"):
+        other += r"|role|kênh|khoá|khóa"
+    else:
+        other += r"|role|kênh|mic|loa"
+    if re.search(other, text):
+        return actions                                # câu đang nói về thứ khác ("trả lại tên cũ", "mở mic lại"): không phải lật việc vừa làm
+    want = pair[0]
+    if any(str(a.get("type") or "").strip().lower() == want for a in actions):
+        return actions                                # AI đã trích đúng loại việc rồi thì tin nó
+    flipped = [{"type": want, **{k: a[k] for k in _ADMIN_INVERSE_KEEP if a.get(k) not in (None, "")}} for a in last[1]]
+    log.info("Admin parse: câu lật ngược việc vừa làm (%s -> %s), AI trích %s việc khác nên lấy theo việc vừa làm", kind, want, len(actions))
+    return flipped
+
+
+_ADMIN_QUESTION_RE = re.compile(r"^\W*(?:(?:thế|the|vậy|vay|ê|e|zun|m|mày|này|hiện|giờ|rồi)\s+){0,3}(?:ai|những ai|nhung ai|có ai|co ai|bao nhiêu|bao nhieu|mấy)(?!\w)")
+_ADMIN_REDO_RE = re.compile(r"(?<!\w)(?:ngẫu nhiên|ngau nhien|random|kiểu khác|kieu khac|cái khác|cai khac|khác đi|khac di|đổi kiểu|doi kieu|mẫu khác|mau khac|emoji khác|emoji khac|icon khác|icon khac|ký tự khác|ky tu khac|biểu tượng khác)(?!\w)")
+
+
+def _admin_redo_guess(message, prompt):
+    """'ngẫu nhiên đi' / 'kiểu khác' ngay sau khi Zun vừa đổi tên (trang trí) một kênh: đổi sang kiểu trang trí khác thật."""
+    text = _nfc_low(re.sub(r"<@!?\d+>", " ", prompt or "")).strip()
+    gone = _admin_last_deleted.get(message.channel.id)
+    if (text and len(text) <= 30 and gone and time.time() - gone[0] < ADMIN_THREAD_SECONDS
+            and re.search(r"(?<!\w)(?:tạo lại|tao lai|dựng lại|dung lai|khôi phục|khoi phuc|làm lại|lam lai|lập lại)(?!\w)", text)):
+        log.info("Admin parse: 'tạo lại' ngay sau khi vừa xoá kênh %r, dựng lại đúng kênh đó", gone[1])
+        made = {"type": "create_channel", "name": gone[1], "kind": gone[2]}
+        if gone[3] and gone[2] != "category":
+            made["category"] = gone[3]
+        return [made]
+    if not text or len(text) > 30 or not _ADMIN_REDO_RE.search(text):
+        return []
+    last = _admin_last_done.get(message.channel.id)
+    if not last or time.time() - last[0] > ADMIN_THREAD_SECONDS or len(last[1]) != 1:
+        return []
+    done = last[1][0]
+    if str(done.get("type") or "").lower() != "rename_channel":
+        return []
+    ch = _admin_find_channel(message.guild, str(done.get("new_name") or ""))
+    if ch is None:
+        return []
+    core = re.sub(r"^[\W_]+|[\W_]+$", "", ch.name) or ch.name
+    marks = [mark for mark in _ADMIN_DECOR if mark not in ch.name] or list(_ADMIN_DECOR)
+    mark = random.choice(marks)
+    new_name = random.choice(["{m} {c} {m}", "{m}・{c}", "{c} {m}", "{m}{m} {c}"]).format(m=mark, c=core)
+    log.info("Admin parse: câu nối tiếp %r sau khi vừa đổi tên kênh, tự đổi sang kiểu khác", text[:40])
+    return [{"type": "rename_channel", "name": ch.name, "new_name": new_name[:100], "exact": True}]
+
+
+def _admin_fix_actions(message, prompt, actions):
+    """Soát lại việc AI trích ra theo đúng chữ người ra lệnh nói: trỏ nhầm người, nhầm role với kênh, lệnh dọn mơ hồ."""
+    actions = _admin_inverse_guess(message, prompt, actions) if message.guild is not None else actions
+    if not actions and message.guild is not None:
+        actions = _admin_redo_guess(message, prompt)
+    asked_low = _nfc_low(re.sub(r"<[@#][!&]?\d+>", " ", prompt or "")).strip()
+    if actions and _ADMIN_QUESTION_RE.match(asked_low) and not re.search(r"(?<!\w)(?:thì|thi|hễ)(?!\w)", asked_low):
+        keep = [a for a in actions if str(a.get("type") or "").lower() in ("list_auto_rules", "show_avatar")]
+        if len(keep) != len(actions):
+            # "ai đang có role admin" là câu HỎI: từng bị trích thành cấp quyền kênh cho role Admin.
+            log.info("Admin parse: câu hỏi (%r) mà bị trích ra việc, bỏ", asked_low[:60])
+        actions = keep
+    if not actions or message.guild is None:
+        return actions
+    if re.search(r"(?i)(?<!\w)(?:tạo|tao|lập|lap)(?!\w)", prompt or ""):
+        typed = re.search(
+            r"(?i)(?<!\w)(?:tạo|tao|lập|lap)\s+(?:\S+\s+){0,3}?role\s+(?:tên\s+|là\s+|ten\s+)?[\"'“”‘’`]?(.{1,40}?)[\"'“”‘’`]?(?=\s+(?:cho|màu|mau|rồi|roi|và|va|xong|đi|nha|nhé)(?!\w)|\s*[,.;]|\s*$)",
+            unicodedata.normalize("NFC", re.sub(r"<[@#][!&]?\d+>", " ", prompt or "")),
+        )
+        said_n = _admin_norm(prompt or "")
+        if typed and _admin_norm(typed.group(1)) in {"do", "nay", "kia", "ay", "nay gio", "vua tao", "tren", "moi", "nao"}:
+            typed = None                                  # "role đó", "role này": không phải tên role mới
+        if typed and not any(str(a.get("type") or "").lower() == "create_role" for a in actions):
+            for a in actions:
+                picked = _admin_norm(str(a.get("role") or ""))
+                if str(a.get("type") or "").lower() == "add_role" and picked and picked not in said_n:
+                    # "tạo 1 role nô lệ cho mai" mà AI lấy luôn role có sẵn "Nô lệ Chat Bot": họ bảo TẠO role mới tên đúng như họ gõ.
+                    log.info("Admin parse: bảo TẠO role %r mà AI lấy role có sẵn %r, sửa lại", typed.group(1), a.get("role"))
+                    a["role"] = typed.group(1).strip()
+        # "tạo cho mỗi đứa 1 role tên X": AI hay chỉ trích việc gắn mà quên tạo role chưa có.
+        have = {_admin_norm(r.name) for r in message.guild.roles}
+        making = {_admin_norm(str(a.get("name") or "")) for a in actions if str(a.get("type") or "").lower() == "create_role"}
+        fixed = []
+        for a in actions:
+            role_n = _admin_norm(str(a.get("role") or ""))
+            if str(a.get("type") or "").lower() == "add_role" and role_n and role_n not in have and role_n not in making:
+                fixed.append({"type": "create_role", "name": str(a.get("role")).strip()})
+                making.add(role_n)
+            fixed.append(a)
+        actions = fixed
+    guild, author = message.guild, message.author
+    bot_id = bot.user.id if bot.user else 0
+    low = _nfc_low(re.sub(r"<[@#][!&]?\d+>", " ", prompt or ""))
+    says_me, says_bot = bool(_ADMIN_SAYS_ME_RE.search(low)), bool(_ADMIN_SAYS_BOT_RE.search(low))
+    tagged = [m for m in message.mentions if m.id != bot_id]
+    named = [] if tagged else _admin_named_members(message, prompt)
+    out, turn = [], 0
+    for action in actions:
+        a_type = str(action.get("type") or "").strip().lower()
+        target = str(action.get("target") or "").strip()
+        if a_type not in RULE_COMMAND_TYPES and target and named:
+            target_n = _admin_norm(target)
+            is_author = target == str(author.id) or target_n in ADMIN_AUTHOR_WORDS
+            is_bot = target == str(bot_id) or target_n in ADMIN_SELF_WORDS
+            if (is_author and not says_me) or (is_bot and not says_bot):
+                pick = named[min(turn, len(named) - 1)]
+                turn += 1
+                log.info("Admin parse: target trỏ nhầm vào %s trong khi câu gọi tên %s, sửa lại", "người ra lệnh" if is_author else "Zun", pick)
+                action = {**action, "target": str(pick.id)}
+        if (a_type == "set_nickname" and action.get("restore") in (True, "true", "True", 1) and not str(action.get("nickname") or "").strip()
+                and not tagged and not named and not says_me and not says_bot):
+            last_nick = _admin_last_nick.get(message.channel.id)
+            if last_nick and time.time() - last_nick[0] < ADMIN_THREAD_SECONDS and target != str(last_nick[1]):
+                # "đổi lại như cũ đi", "trả tên cũ cho nó": là người Zun VỪA đổi tên, không phải Zun hay người ra lệnh.
+                log.info("Admin parse: trả tên cũ mà câu không nói của ai, lấy người vừa được đổi tên")
+                action = {**action, "target": str(last_nick[1])}
+        if (a_type == "send_message" and not _ADMIN_SEND_WORD_RE.search(low) and not action.get("channel")
+                and re.search(r"\?|(?<!\w)(?:nào|gì|j|đâu|ai|bao nhiêu|mấy|sao|à|hả|chưa|không|ko|k)(?!\w)", low)):
+            log.info("Admin parse: bỏ việc nhắn tin vì câu không hề bảo nhắn / gọi ai: %r", (prompt or "")[:80])
+            continue                                  # câu hỏi ("thằng huy đang ở voice nào") bị trích thành tự gửi câu trả lời
+        if a_type == "voice_move" and not _ADMIN_MOVE_WORD_RE.search(low) and any(
+                str(a.get("type") or "").lower() == "create_channel" for a in actions):
+            continue                                  # bảo tạo voice chứ không bảo kéo ai sang
+        if a_type == "voice_mute" and not _admin_is_everyone(target):
+            span = _ADMIN_DURATION_RE.search(low)
+            before = [m.get("content") for m in list(memory[(message.channel.id, author.id)])[-4:]
+                      if m.get("role") == "user" and isinstance(m.get("content"), str)]
+            talk = low + " " + _nfc_low(" ".join(before[-2:]))
+            if span and not re.search(r"mic|voice|loa|mồm", talk):
+                unit = span.group(2)
+                minutes = int(span.group(1)) * (1440 if unit in ("ngày", "ngay") else 60 if unit in ("giờ", "gio", "tiếng", "tieng", "h") else 1)
+                log.info("Admin parse: 'mute' có kèm thời gian mà bị trích thành tắt mic, sửa thành cấm chat %s phút", minutes)
+                action = {"type": "timeout", "target": target, "minutes": minutes}
+                a_type = "timeout"
+        if a_type in {"delete_messages", "purge"} and not _ADMIN_PURGE_WORD_RE.search(low) and getattr(message, "reference", None) is None:
+            log.info("Admin parse: bỏ lệnh xoá tin vì câu không hề nhắc tới tin nhắn: %r", (prompt or "")[:80])
+            continue
+        if a_type == "delete_role" and re.search(r"gỡ|tháo|bỏ", low) and not re.search(r"xoá|xóa|xoa|delete", low):
+            who = str(bot_id) if says_bot else str(author.id) if says_me else (str(named[0].id) if named else "")
+            if who:
+                log.info("Admin parse: 'gỡ role của ai đó' bị trích thành xoá hẳn role, sửa thành gỡ khỏi người")
+                action = {"type": "remove_role", "target": who, "role": action.get("name") or action.get("role") or ""}
+                a_type = "remove_role"
+        if a_type == "edit_role" and not re.search(r"trang trí|làm đẹp|decor|trang hoàng|màu mè", low):
+            aspects = {
+                "color": re.search(r"màu|mau|color", low), "icon": re.search(r"icon|emoji|biểu tượng|hình", low),
+                "name": re.search(r"tên|ten|name|gọi là", low), "hoist": re.search(r"hiện riêng|tách|nhóm riêng|hoist|lên trên", low),
+                "mention": re.search(r"tag|ping|mention", low),
+            }
+            if any(aspects.values()):
+                # Họ nói rõ muốn sửa cái gì thì chỉ sửa đúng cái đó (từng đổi màu mà dính luôn icon vào tên role).
+                drop = ["decorate"]
+                drop += [] if aspects["color"] else ["color", "color2"]
+                drop += [] if aspects["icon"] else ["emoji"]
+                drop += [] if aspects["name"] else ["new_name"]
+                drop += [] if aspects["hoist"] else ["hoist"]
+                drop += [] if aspects["mention"] else ["mentionable"]
+                action = {k: v for k, v in action.items() if k not in drop}
+        if a_type == "edit_role" and not re.search(r"role|vai trò|vai tro", low):
+            last = _admin_last_thing(message)
+            role = _admin_find_role(guild, action.get("name") or action.get("role"))
+            if last is not None and not (role is not None and _admin_names_thing(prompt, role)):
+                asked = re.sub(r"\s+", " ", str(action.get("new_name") or "")).strip()
+                if not asked or not _admin_names_thing(asked, last):
+                    mark = _admin_one_emoji(action.get("emoji")) or random.choice(_ADMIN_DECOR)
+                    asked = f"{mark}・{last.name}"
+                log.info("Admin parse: câu nói về kênh vừa tạo (%s) mà bị trích thành sửa role, đổi sang đổi tên kênh", last.name)
+                action = {"type": "rename_channel", "name": last.name, "new_name": asked[:100]}
+        out.append(action)
+    kinds_out = [str(a.get("type") or "").strip().lower() for a in out]
+    shut = any(
+        kind == "lock_channel" or (
+            kind == "channel_permission" and _admin_is_everyone(str(a.get("role") or ""))
+            and a.get("allow") in (False, "false", "False", 0))
+        for kind, a in zip(kinds_out, out)
+    )
+    cap = re.search(r"(?<!\w)(?:giới hạn|gioi han|tối đa|toi da|limit|max)\s+(?:là\s+)?(\d{1,2})(?!\d)", low)
+    made_voice = [a for a in out if str(a.get("type") or "").lower() == "create_channel" and str(a.get("kind") or "").lower() == "voice"]
+    if cap and len(made_voice) == 1 and "voice_limit" not in kinds_out and not made_voice[0].get("limit"):
+        out.append({"type": "voice_limit", "channel": made_voice[0].get("name"), "limit": int(cap.group(1))})
+    if re.search(r"(?<!\w)(?:riêng|rieng|private|kín)(?!\w)", low) and not shut:
+        made = [a for a in out if str(a.get("type") or "").lower() == "create_channel" and str(a.get("kind") or "").lower() == "voice"]
+        allow = ([str(author.id)] if says_me else []) + [str(m.id) for m in named] + [str(m.id) for m in tagged]
+        if len(made) == 1 and allow:
+            # "tạo voice riêng cho t với nấm": AI có hôm quên khoá, thành ra ai cũng vào được.
+            log.info("Admin parse: tạo voice RIÊNG mà thiếu việc khoá, tự thêm (chỉ cho %s người vào)", len(allow))
+            out.append({"type": "lock_channel", "channel": made[0].get("name"), "allow": allow, "keep_inside": False})
+    if (len(out) >= 2 and set(kinds_out) == {"rename_channel"}
+            and re.search(r"(?<!\w)(?:hết|het|tất cả|tat ca|mấy|may|các|cac|mọi|toàn bộ)\s+(?:cái\s+|kênh\s+|phòng\s+)*voice(?!\w)", low)):
+        # "đổi tên hết mấy voice thành A, B, C": gán lần lượt theo thứ tự các kênh VOICE, không đụng kênh chat.
+        voices = list(guild.voice_channels)
+        out = [{"type": "rename_channel", "name": v.name, "new_name": a.get("new_name"), "exact": True} for v, a in zip(voices, out)]
+    return out
 
 
 def _voice_person(member, with_id=False):
@@ -11634,6 +12617,40 @@ def _admin_channel_kind(channel):
     if isinstance(channel, discord.Thread):
         return "luồng"
     return "kênh text"
+
+
+_ADMIN_ORDER_LEAD_RE = re.compile(
+    r"(?i)^(?:(?:ê|e|này|nay|zun|bot|m|mày|may|bạn|ban|ông|ong|ơi|oi|giúp|giup|hộ|ho|phiền|phien|làm ơn|lam on|thế|the|thì|thi|"
+    r"vậy|vay|rồi|roi|r|ok|oke|giờ|gio|xong)[\s,.:!]+){0,4}"
+    r"(?:gửi|gui|nhắn|nhan|đăng|dang|thông báo|tạo|tao|lập|lap|xoá|xóa|xoa|đổi|doi|sửa|sua|chỉnh|chinh|khoá|khóa|khoa|mở|mo|"
+    r"kick|đá|da|mute|unmute|ban|unban|timeout|gắn|gan|gỡ|go|cấp|cap|thêm|them|bỏ|bo|kéo|keo|chuyển|chuyen|tắt|tat|bật|bat|"
+    r"ghim|pin|ẩn|an|hiện|hien|đặt|dat|set|trang trí|trang tri|dọn|don|tăng|tang|giảm|giam|giới hạn|gioi han|tag|ping|"
+    r"trả|tra lại|cho)(?!\w)"
+)
+_ADMIN_ORDER_FOLLOW_RE = re.compile(
+    r"(?i)(?<!\w)(?:ngẫu nhiên|ngau nhien|random|kiểu khác|kieu khac|cái khác|cai khac|khác đi|khac di|lại đi|lai di|"
+    r"làm lại|lam lai|như cũ|nhu cu|luôn đi|luon di|tiếp đi|tiep di|nữa đi|nua di|cả .{1,20} nữa|\w+ khác|\w+ khac|"
+    r"\w+ lại|\w+ lai)(?!\w)"
+)
+_ADMIN_REREAD_NOTE = (
+    "\n\nLƯU Ý: lượt đọc trước chưa trích ra việc nào cho tin nhắn trên. Đọc kỹ lại cả tin nhắn lẫn phần hội thoại / việc vừa làm: "
+    "nếu đây đúng là nhờ Zun LÀM một việc quản trị (kể cả câu nối tiếp cụt như \"ngẫu nhiên đi\", \"mở lại đi\" áp vào thứ vừa "
+    "làm) thì trích đủ actions. Nếu đúng là chỉ chat, hỏi han, nói chung chung không rõ làm gì, hoặc không có action nào hợp thì "
+    "vẫn trả actions rỗng, KHÔNG được ép ra việc."
+)
+
+
+def _admin_looks_like_order(message, prompt):
+    """Câu mà 0 việc thì đáng đọc lại: mở đầu bằng động từ sai bảo có đụng tới thứ trong server, hoặc câu nối tiếp cụt trong mạch lệnh."""
+    text = re.sub(r"<@!?\d+>", " ", prompt or "").strip()
+    if not text or len(text) > 300 or "?" in text:
+        return False
+    if _ADMIN_ORDER_LEAD_RE.search(text) and ADMIN_HINT_RE.search(text):
+        return True
+    return bool(
+        len(text) <= 40 and in_admin_thread(message.channel.id, message.author.id)
+        and (_ADMIN_ORDER_FOLLOW_RE.search(text) or _UNLOCK_WORD_RE.search(text))
+    )
 
 
 async def parse_owner_admin_actions(message, prompt, ref=None, pending=None):
@@ -11712,16 +12729,17 @@ async def parse_owner_admin_actions(message, prompt, ref=None, pending=None):
         "\nKhi điền name/channel/category/role trong actions, PHẢI dùng đúng tên có thật ở danh sách trên "
         "(chọn cái khớp ý chủ server nhất); tên mới đặt (new_name, create) thì lấy theo lời chủ server."
     )
-    async def ask(owner):
+    async def ask(owner, extra=""):
         return await _claude(
             [
                 {"role": "system", "content": ADMIN_INTENT_PROMPT},
-                {"role": "user", "content": context},
+                {"role": "user", "content": context + extra},
             ],
             max_tokens=700,
             temperature=0,
             owner=owner,
             zai_model=ZAI_ADMIN_MODEL,
+            safety_off=True,
         )
 
     raw = ""
@@ -11738,14 +12756,40 @@ async def parse_owner_admin_actions(message, prompt, ref=None, pending=None):
             data = _extract_json_object(raw)
         except Exception as exc:
             log.warning("Admin parse lần 2 lỗi (%s)", type(exc).__name__)
+    if not isinstance(data, dict) and gemini_keys_available():
+        await asyncio.sleep(1.5)                      # hai lượt đều cụt (đang nghẽn): chờ một nhịp rồi hỏi thêm đúng 1 lần
+        try:
+            raw = await ask(False)
+            data = _extract_json_object(raw)
+        except Exception as exc:
+            log.warning("Admin parse lần 3 lỗi (%s)", type(exc).__name__)
     if not isinstance(data, dict):
         log.info("Admin parse: không ra JSON (raw=%r)", (raw or "")[:120])
+        if len(_admin_parse_failed) > 200:
+            _admin_parse_failed.clear()
+        _admin_parse_failed.add(getattr(message, "id", 0))
         return [], True
     actions = data.get("actions")
     if not isinstance(actions, list):
         actions = []
     to_bot = bool(data.get("to_bot", True))
     actions = [a for a in actions[:10] if isinstance(a, dict)]
+    if not actions and not pending:
+        quick = _admin_send_guess(message, prompt)
+        if quick:
+            log.info("Admin parse: AI không trích ra việc, câu 'gửi vào kênh X: ...' tự trích thẳng")
+            actions, to_bot = quick, True
+    if not actions and not pending and _admin_looks_like_order(message, prompt):
+        # Model đọc lệnh lúc được lúc không ("gửi vào kênh thông báo: ..." có hôm ra 0 việc): câu rõ là sai bảo thì đọc lại 1 lần.
+        try:
+            again = _extract_json_object(await asyncio.wait_for(ask(True, _ADMIN_REREAD_NOTE), timeout=ADMIN_PARSE_TIMEOUT))
+        except Exception as exc:
+            again = None
+            log.info("Admin parse: đọc lại lỗi (%s)", type(exc).__name__)
+        got = [a for a in ((again or {}).get("actions") or [])[:10] if isinstance(a, dict)] if isinstance(again, dict) else []
+        if got:
+            log.info("Admin parse: lượt đầu 0 việc, đọc lại ra %s việc", len(got))
+            actions, to_bot = got, True
 
     def made_up_ids(items):
         """Dãy số id model tự chế ra (không hề có trong tin nhắn / người được tag / tin được reply)."""
@@ -11778,6 +12822,7 @@ async def parse_owner_admin_actions(message, prompt, ref=None, pending=None):
         elif not item.get("type") and (inner or isinstance(item.get("on"), (list, str))):
             item["type"] = "auto_rule"
         actions[index] = item
+    actions = _admin_fix_actions(message, prompt, actions)
     log.info("Admin parse: %s action, to_bot=%s", len(actions), to_bot)
     return actions, to_bot
 
@@ -11804,16 +12849,26 @@ async def run_owner_admin_actions(message, prompt, actions):
             results.append(f"❌ {exc}")
             soft_fail = True
         except discord.Forbidden:
+            what = _ADMIN_ACT_VN.get(str(action.get("type") or "").strip().lower(), "làm việc đó")
             results.append(
-                f"❌ bot thiếu quyền làm '{action.get('type')}' (cấp quyền + kéo role bot lên trên role đích)"
+                f"❌ Zun chưa đủ quyền để {what}: Discord không cho (cần cấp thêm quyền cho Zun, hoặc kéo role của Zun lên trên "
+                "role / người cần đụng tới)"
             )
+            soft_fail = True
         except Exception as exc:
             results.append(f"❌ '{action.get('type')}' lỗi {type(exc).__name__}")
     touch_admin_thread(message.channel.id, message.author.id)
     for action, result in zip(actions, results):
         log.info("Admin làm %s -> %s", json.dumps(action, ensure_ascii=False)[:300], result[:300])
+    finished = [action for action, result in zip(actions, results) if result.startswith("✅")]
+    if finished:
+        if len(_admin_last_done) > 300:
+            _admin_last_done.clear()
+        _admin_last_done[message.channel.id] = (time.time(), finished)
     summary = "\n".join(results) or "không làm được gì"
     said = summary
+    if results and all(item.startswith("✅") for item in results) and "http" in summary:
+        said = "\n".join(item.replace("✅ đã ", "", 1).replace("✅", "").strip() for item in results)
     kinds = {str(action.get("type") or "").strip().lower() for action in actions}
     if results and all(item.startswith("✅") for item in results) and "http" not in summary:
         # Làm xong hết: nói như người đang chat, không đọc biên bản. Riêng link mời thì phải đưa nguyên văn.
@@ -11822,7 +12877,7 @@ async def run_owner_admin_actions(message, prompt, actions):
         if kinds & RULE_COMMAND_TYPES:
             said = await rule_reply_line(message, prompt, done)
         else:
-            said = await human_mod_line(message, prompt, done, summary, rule=rule)
+            said = await human_mod_line(message, prompt, done, "xong r: " + done, rule=rule)
         for tag in re.findall(r"<#\d+>", summary):
             if tag not in said:
                 said = f"{said} {tag}"            # vừa tạo kênh: luôn kèm link bấm được, khỏi phải đi tìm
@@ -11836,6 +12891,13 @@ async def run_owner_admin_actions(message, prompt, actions):
             message, prompt, reason, asking[2] if asking else summary,
             rule=ASK_BACK_VOICE_RULE if asking else FAIL_VOICE_RULE, label="Việc CHƯA làm được, lý do thật",
         )
+    elif results and any(item.startswith("❌") for item in results) and "http" not in summary:
+        # Có việc xong có việc chưa (hoặc mấy việc cùng hỏng): cũng nói như người, không dán nguyên mấy dòng tích / gạch chéo.
+        ok = [item.replace("✅ đã ", "", 1).replace("✅", "").strip() for item in results if item.startswith("✅")]
+        bad = [item.replace("❌", "").strip() for item in results if item.startswith("❌")]
+        facts = ("ĐÃ làm xong: " + "; ".join(ok) + ". " if ok else "") + "CHƯA làm được: " + "; ".join(bad)
+        plain_said = ("xong: " + "; ".join(ok) + "\n" if ok else "") + "chưa được: " + "; ".join(bad)
+        said = await human_mod_line(message, prompt, facts, plain_said, rule=MIXED_VOICE_RULE, label="Kết quả THẬT của từng việc")
     if asking:
         admin_pending_ask[(message.channel.id, message.author.id)] = (time.time(), asking[0], asking[1], said)
     if message.id in _reply_vanish:
@@ -12029,6 +13091,7 @@ async def slash_xungho(interaction: discord.Interaction, goi: str = "", xung: st
     record = get_person(target.id, target.display_name)
     record["call"], record["self"] = goi, xung
     record["locked"] = bool(goi or xung)  # đặt tay thì AI không tự đổi nữa
+    record["lock_src"] = "hand" if record["locked"] else ""
     _people_dirty = True
     if not (goi or xung):
         await interaction.response.send_message(f"ok về mặc định t-m với {record['name']}", ephemeral=True)
