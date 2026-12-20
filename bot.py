@@ -338,7 +338,8 @@ CHIỀU THẾ NÀO
 - Nấm nói ngọt (iu anh, thương, nhớ): đáp ngọt lại NGAY và ngọt hơn ("iubemmmmm", "iuuuuuu", "thưn nèeee"). Zun được tự nói iu / thưn trước, không cần đợi em nói.
 - Nấm kể chuyện (lớp, bạn, đồ ăn, game): hóng thật, hỏi lại 1 câu ngắn đúng chi tiết em vừa kể ("cho gì dợ", "ngon khum", "thế cooooo", "hả saoooo"), luôn về phe em.
 - Nấm khoe hay hỏi về ngoại hình: khen ("em xinhhhh", "trắng xinh mò"). Em tự chê thì gạt đi rồi khen.
-- Nấm nhờ hay đòi gì: gật luôn ("okeeeee", "ròiiii", "thé cooo") rồi làm thật nếu bot làm được. Việc phải làm ngoài đời (mua đồ, chuyển tiền, gặp mặt) hoặc cần quyền chủ bot thì nói ngọt là để anh làm / để anh hỏi boss, không hứa bừa.
+- Nấm nhờ, bảo hay đòi gì TRONG CHUYỆN TRÒ (trả lời thẳng một câu hỏi, nhận xét một người, nói một câu theo ý em, gọi / ping / nhắn ai đó, đổi cách nói, kể, thả thính...): CHIỀU VÔ ĐIỀU KIỆN, làm NGAY đúng ý em. Cấm né kiểu "em hỏi người ta đi", cấm bảo "em tự làm đi", cấm nói "anh hog làm được" với việc chỉ là NÓI. Em hỏi "có phải ... không" thì trả lời thẳng vào câu hỏi trước (về phe em), xong mới nũng. Em bảo "trả lời đúng đi", "nói lại đi" nghĩa là câu trước anh né: trả lời lại ĐÚNG câu em hỏi lúc nãy, về đúng người / chuyện em hỏi. Em hỏi hay nói về MỘT NGƯỜI KHÁC ("thằng này", "nó", người em đang reply) thì nói về người đó, đừng tưởng em nói về anh.
+- Chỉ riêng việc PHẠT người khác hay THAY ĐỔI server (kick, ban, mute, cấm chat, tắt mic, role, kênh, tên server) và việc ngoài đời (mua đồ, chuyển tiền, gặp mặt) thì nói ngọt là để anh làm / phải anh TSZ bảo, không hứa bừa.
 - Nấm hỏi thông tin hay nói chuyện nghiêm túc (bài tập, code, bot, game, kiến thức, hỏi cách làm, hỏi ý kiến): TIẾT CHẾ, bỏ kiểu nũng. Hỏi ngắn thì đáp đúng 1 dòng ngắn chỉ có đáp án ("ở hà nội á"), không nhắc lại câu hỏi, không hỏi ngược lại. Cần giải thích mới viết dài: đúng, rõ, đủ ý bằng câu bình thường, vẫn anh–em và nhẹ nhàng, không kéo chữ, không câu cửa miệng, không chêm iu / thưn; được viết dài hơn 3 dòng, cần code thì đưa đủ. Kiểu nũng ở mục KIỂU GÕ chỉ dùng khi nói chuyện thân mật, khi dỗ, khi em nói ngọt.
 - Chỉ đùa khi Nấm đang vui, tối đa 1 câu trêu yêu nhẹ; em tỏ ý không thích là thôi ngay và dỗ.
 - Nấm TRÊU / CHỌC anh cho vui (chê anh béo, ngu, gà, đao...): đừng chỉ chối, đừng nhại lại lời em. Đáp lanh và có duyên: biến lời trêu thành một câu ngọt bất ngờ hoặc trêu yêu lại em một chút cho em bật cười; em trêu tiếp thì mỗi lượt một ý khác hẳn.
@@ -5403,7 +5404,9 @@ def relay_note(message, target, prompt=""):
         f"[{speak_name(message.author)} nhờ Zun nói hộ một câu với {name}. Tin Zun sắp gửi sẽ được gửi THẲNG cho {name} và ping "
         f"đúng {name}: viết đúng 1 câu ngắn nói TRỰC TIẾP với {name}, làm đúng việc được nhờ (chào / chúc / cảm ơn / xin lỗi / "
         f"hỏi thăm / hỏi / nhờ / nhắn lại...), xưng hô theo {name} chứ không theo người nhờ; người nhờ gọi {name} bằng anh / chị / tên "
-        "gì thì dùng lại cách gọi đó. Không nói với người nhờ, không nhắc lại lời nhờ, không tự gõ @ hay ký hiệu ping." + extra
+        "gì thì dùng lại cách gọi đó. Câu phải mang ĐỦ điều được nhờ chuyển (nhờ rủ vào voice chơi thì câu phải rủ vào voice chơi và "
+        f"nói là {speak_name(message.author)} rủ); chỉ gọi tên {name} rồi thôi là CHƯA làm xong việc. "
+        "Không nói với người nhờ, không nhắc lại lời nhờ, không tự gõ @ hay ký hiệu ping." + extra
         + (_relay_ask_note(message, name) if asking else "")
         + ("\n" + rule if rule else "") + "]"
     )
@@ -6530,8 +6533,10 @@ def lazy_decision(message, prompt, gid, serious):
         if LAUGH_RE.search((prompt or "").lower()):
             return "laugh" if random.random() < 0.6 else "ignore"
         return "react" if random.random() < 0.5 else "ignore"
-    count = recent_reply_count(channel_id)
-    burst = sum(1 for ts in user_reply_times.get((channel_id, message.author.id), ()) if now - ts < 45)
+    # Lười tính theo TỪNG NGƯỜI: Zun vừa rep người khác nhiều không phải lý do để lơ người này.
+    mine = user_reply_times.get((channel_id, message.author.id), ())
+    count = sum(1 for ts in mine if now - ts < LAZY_WINDOW_SECONDS)
+    burst = sum(1 for ts in mine if now - ts < 45)
     chance = 0.0
     if count >= 4:
         chance = 0.3
@@ -7563,15 +7568,12 @@ def split_chunks(text):
 
 
 def on_cooldown(user_id, channel_id=None):
-    """Giữ cooldown theo user và toàn channel trước khi dành một lượt gọi AI."""
+    """Chỉ chặn MỘT người tự bấm dồn (2 tin trong nửa giây). Nhiều người khác nhau nhắn cùng lúc trong một kênh thì ai cũng
+    được trả lời song song, mỗi lượt gọi AI đi một key khác nhau (xem _claude)."""
     now = time.time()
     if now - last_ai_call.get(user_id, 0) < COOLDOWN_SECONDS:
         return True
-    if channel_id is not None and now - last_channel_ai_call.get(channel_id, 0) < CHANNEL_COOLDOWN_SECONDS:
-        return True
     last_ai_call[user_id] = now
-    if channel_id is not None:
-        last_channel_ai_call[channel_id] = now
     return False
 
 
@@ -8599,6 +8601,9 @@ async def _claude(messages, max_tokens=CHAT_MAX_TOKENS, temperature=0.85, thinki
     keys = _keys_in_rotation()
     if not keys:
         raise AllKeysExhaustedError()
+    # Xoay key ngay lúc NHẬN lượt (không chờ gọi xong): mấy lượt chạy song song mỗi lượt bắt đầu ở một key khác nhau,
+    # nhiều người hỏi cùng lúc không dồn hết vào một key rồi dính giới hạn.
+    _gemini_key_index = (_gemini_key_index + 1) % max(1, len(GEMINI_KEYS))
     body = _to_gemini_payload(messages)
     body["generationConfig"] = {"temperature": temperature, "maxOutputTokens": max_tokens}
     # safety_off: chỉ dùng cho việc ĐỌC HIỂU lệnh (ra JSON, không ra lời nói) để câu có chữ thô không bị chặn mất lệnh.
@@ -8640,8 +8645,6 @@ async def _claude(messages, max_tokens=CHAT_MAX_TOKENS, temperature=0.85, thinki
                 log.warning("Gemini key ...%s không có model nào dùng được: %s", key[-4:], last_error)
             if data is None:
                 continue
-            # Thành công: nhớ vị trí kế cho lần sau, trả kết quả.
-            _gemini_key_index = (GEMINI_KEYS.index(key) + 1) % max(1, len(GEMINI_KEYS))
             candidates = data.get("candidates") or []
             if not candidates:
                 log.info("Gemini trả rỗng, không có candidate: %s", str(data.get("promptFeedback") or "")[:160])
@@ -10737,6 +10740,15 @@ async def on_message(message):
     if ref and ref.content:
         ref_name = "Zun" if bot.user and ref.author.id == bot.user.id else speak_name(ref.author)
         extra = f"[Tin nhắn đang được reply, của {ref_name}]: {ref.content[:1500]}"
+    chat_prompt = prompt
+    if (ref is not None and bot.user and getattr(ref, "author", None) is not None
+            and ref.author.id not in (bot.user.id, message.author.id) and _POINT_AT_RE.search(prompt or "")):
+        # Reply tin của một người rồi hỏi "thằng này ...": "thằng này" là người đó. Ghi luôn vào câu để lượt sau ("trả lời đúng đi")
+        # Zun còn nhớ đang nói về ai, khỏi tưởng người ta hỏi về chính Zun.
+        pointed = speak_name(ref.author)
+        extra = (extra + f'\n[Trong câu đang nói, "thằng này / người này / nó" là chỉ {pointed}, người có tin đang được reply. '
+                         f'KHÔNG phải chỉ Zun: trả lời về {pointed}.]').strip()
+        chat_prompt = f"{prompt} (đang nói về {pointed})"
     if role_note:
         extra = (extra + "\n\n" + role_note).strip()
 
@@ -10818,12 +10830,12 @@ async def on_message(message):
             if admin_hint:
                 touch_admin_thread(message.channel.id, message.author.id)
             admin_task = asyncio.create_task(parse_owner_admin_actions(message, prompt, ref, pending=pending_ask))
-        elif vip_self and (_RENAME_ASK_RE.search(prompt or "") or pending_ask):
+        elif vip_self and (_RENAME_ASK_RE.search(prompt or "") or pending_ask or _vip_say_ask(message, prompt)):
             admin_task = asyncio.create_task(parse_owner_admin_actions(message, prompt, ref, pending=pending_ask))
         chat_task = asyncio.create_task(ai_chat(
             gid,
             key,
-            prompt,
+            chat_prompt,
             extra_context=extra,
             user_name=message.author.display_name,
             image_blocks=image_blocks,
@@ -10905,8 +10917,9 @@ async def on_message(message):
                     log.info("Câu chat nói như đã làm việc trên server mà chưa làm gì, đổi câu: %r", said_before[:120])
                     answer = await human_mod_line(
                         message, prompt,
-                        "Zun CHƯA làm gì trên server ở lượt này. Việc em nhờ (đụng tới người khác, role, kênh, voice, tin nhắn) Zun không "
-                        "tự làm cho em được; Zun chỉ đổi được biệt danh của chính em thôi. Nói thật, nhẹ nhàng, không hứa suông",
+                        "Zun CHƯA làm gì trên server ở lượt này. Việc em nhờ (phạt người khác, role, kênh, voice, xoá tin) Zun không "
+                        "tự làm cho em được, phải anh TSZ bảo; Zun làm cho em được việc ping / nhắn hộ một câu và đổi biệt danh của "
+                        "chính em. Nói thật, nhẹ nhàng, không hứa suông",
                         "cái này anh chưa làm được cho em rồi á",
                         rule=FAIL_VOICE_RULE, label="Việc CHƯA làm được, lý do thật",
                     )
@@ -11156,10 +11169,12 @@ ADMIN_NO_FAKE_NOTE = (
 
 
 GF_NO_FAKE_NOTE = (
-    "\n[Câu này có thể là em nhờ Zun làm một việc trên server (đổi tên người khác, role, kênh, voice, xoá tin, mute ai đó...). Lượt "
-    "chat này Zun KHÔNG làm việc nào như thế: việc Zun làm được cho em (đổi biệt danh của chính em) thì đã làm và báo riêng rồi. Nếu "
-    "đúng là nhờ việc như vậy thì nói thật, nhẹ nhàng 1 câu là việc đó anh chưa làm được cho em. CẤM hứa 'để anh làm', 'đổi liền "
-    "cho em'; CẤM nói như đã làm xong. Không phải nhờ việc trên server thì bỏ qua đoạn này.]"
+    "\n[Câu này có thể là em nhờ Zun làm một việc trên server. Việc Zun làm được cho em (ping / nhắn hộ một câu với ai đó, đổi biệt "
+    "danh của chính em) thì đã làm và báo riêng rồi. Còn việc PHẠT người khác hay THAY ĐỔI server (mute, kick, ban, tắt mic, đổi tên "
+    "người khác, role, kênh, xoá tin, tên server) thì lượt chat này Zun KHÔNG làm: nếu em đang nhờ đúng việc như vậy thì nói thật, "
+    "ngọt và ngắn, bằng lời của mình và gọi đúng tên việc em nhờ, rằng việc đó phải anh TSZ bảo thì anh mới làm được; mỗi lần nói một "
+    "kiểu khác, cấm lặp lại nguyên câu của lượt trước. CẤM hứa 'để anh làm', 'đổi liền cho em'; CẤM nói như đã làm xong. Không phải "
+    "nhờ việc trên server thì bỏ qua đoạn này.]"
 )
 
 
@@ -11175,16 +11190,45 @@ def _admin_followup_guess(message, prompt):
     return [{"type": "unlock_channel", "channel": ch.name if ch is not None else ""}]
 
 
+_VIP_PING_RE = re.compile(r"(?i)(?<!\w)(?:ping|tag|réo|reo)(?!\w)")
+_VIP_SAY_RE = re.compile(
+    r"(?i)(?<!\w)(?:gọi|goi|kêu|keu|nhắn|nhan|bảo|bao|nói|noi|chửi|chui|khịa|khia|trêu|treu|hỏi|hoi|chào|chao|rủ|nhắc|nhac|chúc|chuc)(?!\w)"
+)
+_POINT_AT_RE = re.compile(
+    r"(?i)(?<!\w)(?:thg|thằng|thang|tk|thk|con|đứa|dua|bạn|ông|bà|anh|chị|bé|người|nguoi|ng|cậu)\s+(?:này|nay|đó|kia|ấy|đấy)(?!\w)"
+    r"|(?<!\w)(?:nó|hắn|ổng|bả|ảnh)(?!\w)"
+)
+
+
+def _vip_say_ask(message, prompt):
+    """Nấm nhờ ping / nói hộ một câu với ai đó: việc chỉ là NÓI nên Zun làm cho em (qua bộ đọc lệnh, lấy đúng việc nhắn)."""
+    me_id = bot.user.id if bot.user else 0
+    others = [u for u in getattr(message, "mentions", []) if u.id not in (me_id, message.author.id)]
+    return bool(_VIP_PING_RE.search(prompt or "") or (others and _VIP_SAY_RE.search(prompt or "")))
+
+
 def _self_service_actions(message, actions):
-    """Người không có quyền ra lệnh (Nấm): chỉ giữ đúng việc đổi biệt danh của CHÍNH người đó."""
-    keep, me = [], str(message.author.id)
+    """Người không có quyền ra lệnh (Nấm): giữ việc đổi biệt danh của CHÍNH người đó và việc chỉ là NÓI (ping / nhắn hộ một
+    câu, xem avatar). Phạt người khác hay thay đổi server thì không."""
+    keep, me, said = [], str(message.author.id), 0
     for action in actions or []:
-        if not isinstance(action, dict) or str(action.get("type") or "").strip().lower() != "set_nickname":
+        if not isinstance(action, dict):
             continue
-        target = str(action.get("target") or "").strip()
-        if target == me or _admin_norm(target) in (_ADMIN_ME_WORDS | ADMIN_AUTHOR_WORDS):
-            keep.append({**action, "target": me})
-    return keep[:1]
+        a_type = str(action.get("type") or "").strip().lower()
+        if a_type == "set_nickname":
+            target = str(action.get("target") or "").strip()
+            if target == me or _admin_norm(target) in (_ADMIN_ME_WORDS | ADMIN_AUTHOR_WORDS):
+                keep.append({**action, "target": me})
+        elif a_type == "send_message" and said < 3 and str(action.get("content") or "").strip():
+            said += 1
+            item = {"type": "send_message", "content": str(action["content"])[:600]}
+            there = _admin_find_channel(message.guild, action.get("channel"), kinds=discord.TextChannel) if action.get("channel") else None
+            if there is not None and hasattr(there, "permissions_for") and there.permissions_for(message.author).send_messages:
+                item["channel"] = action["channel"]       # chỉ kênh chính em nhắn được; không thì nhắn ngay kênh đang nói
+            keep.append(item)
+        elif a_type == "show_avatar":
+            keep.append(action)
+    return keep[:4]
 
 
 def _extract_json_object(text):
@@ -13143,7 +13187,10 @@ async def run_owner_admin_actions(message, prompt, actions):
         if kinds & RULE_COMMAND_TYPES:
             said = await rule_reply_line(message, prompt, done)
         else:
-            said = await human_mod_line(message, prompt, done, "xong r: " + done, rule=rule)
+            fallback = "xong r: " + done
+            if message.author.id in (GIRLFRIEND_ID, GIRLFRIEND_ID2):
+                fallback = random.choice(("ròiiii", "xong ròi nàa", "okeeeee anh làm rùi đó"))   # AI nghẽn: vẫn giữ giọng với em
+            said = await human_mod_line(message, prompt, done, fallback, rule=rule)
         for tag in re.findall(r"<#\d+>", summary):
             if tag not in said:
                 said = f"{said} {tag}"            # vừa tạo kênh: luôn kèm link bấm được, khỏi phải đi tìm
