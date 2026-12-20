@@ -3532,6 +3532,226 @@ async def run_pairing(message):
     mark_bot_replied(message.channel.id, author.id)
 
 
+# ==================== ĐƠN XIN VÀO SERVER ====================
+# Server bật "Đăng ký tham gia": người ta gửi đơn, người có quyền Kick Members bấm duyệt. Đường API này Discord chưa công bố
+# chính thức cho bot, nên Discord trả lỗi gì thì nói đúng lỗi đó, không đoán.
+JOIN_REQ_TYPES = {"join_requests", "review_join_requests"}
+JOIN_REQ_MAX = 40                     # mỗi lệnh duyệt / từ chối tối đa bấy nhiêu đơn
+JOIN_NAMES_MAX = 20                   # kể tên tối đa bấy nhiêu người, còn lại gộp "và N người nữa"
+_join_api_state = {"ok": None, "why": ""}      # đã thử gọi Discord chưa: None = chưa thử, True = được, False = bị chặn (kèm lý do)
+_JOIN_TOPIC_RE = re.compile(
+    r"(?<!\w)(?:duyet|don xin|don vao|don dang ky|don tham gia|xin vao|don (?:dang )?cho|may don|bao nhieu don|don nao)(?!\w)"
+)
+# "m duyệt được người ta vô server không": hỏi Zun CÓ LÀM ĐƯỢC không, chưa phải hỏi số đơn.
+_JOIN_CAN_RE = re.compile(
+    r"(?<!\w)(?:duyet|xem don|check don|xet don)(?: \w+){0,2}? (?:duoc|dc|dk|noi)(?!\w).*(?<!\w)(?:khong|ko|k|hong|hem|kh|hok|a|ha|chu)\W*$"
+)
+_JOIN_STRONG_RE = re.compile(
+    r"(?<!\w)(?:nhung ai|la ai|gom ai|la nhung|ai v|ai vay|ai the|ai day|ten|cu the|chi tiet|liet ke|danh sach|list|ke ra|ke ten|doc ten)(?!\w)"
+)
+_JOIN_WEAK_RE = re.compile(r"(?<!\w)(?:dua nao|thang nao|con nao|nguoi nao|may dua nao)(?!\w)|^\W*ai(?!\w)")
+_JOIN_COUNT_RE = re.compile(
+    r"(?<!\w)(?:bao nhieu|may (?:nguoi|don|dua|ng|mang|thang|con|cai)"
+    r"|(?:co|con) (?:ai|don|nguoi|dua|thang|con)(?!\w).*(?<!\w)(?:khong|ko|k|hong|hem|chua|kh|hok)(?!\w))"
+)
+_JOIN_REJECT_WORDS = {"reject", "rejected", "deny", "denied", "decline", "tu choi", "no", "false", "khong", "loai"}
+
+
+def _join_norm(prompt):
+    return _admin_norm(re.sub(r"<[@#][!&]?\d+>|<a?:\w+:\d+>", " ", prompt or ""))
+
+
+def join_wants_detail(prompt, flag=False):
+    """Hỏi 'có ai không / bao nhiêu' thì chỉ cần con số; hỏi 'những ai / kể tên / cụ thể' mới kể tên."""
+    low = _join_norm(prompt)
+    if _JOIN_STRONG_RE.search(low):
+        return True
+    if _JOIN_COUNT_RE.search(low):
+        return False
+    if _JOIN_WEAK_RE.search(low):
+        return True
+    return _admin_flag(flag) is True
+
+
+def join_asks_ability(prompt):
+    low = _join_norm(prompt)
+    return bool(_JOIN_CAN_RE.search(low)) and not _JOIN_COUNT_RE.search(low)
+
+
+def _join_guess(message, prompt):
+    """Câu hỏi về đơn xin vào server đã quá rõ ('có ai cần duyệt đơn không', 'bao nhiêu người chờ duyệt', rồi 'những ai'):
+    đọc thẳng, khỏi tốn một lượt AI."""
+    if message.guild is None:
+        return []
+    low = _join_norm(prompt)
+    if not low or len(low) > 120:
+        return []
+    last = _admin_last_done.get(message.channel.id)
+    follow = bool(
+        last and time.time() - last[0] < ADMIN_THREAD_SECONDS and last[1]
+        and str(last[1][-1].get("type") or "") == "join_requests"
+    )
+    if follow and len(low.split()) <= 6 and (_JOIN_STRONG_RE.search(low) or _JOIN_WEAK_RE.search(low)):
+        return [{"type": "join_requests", "detail": True}]       # vừa báo số đơn xong, hỏi nối "những ai"
+    if not _JOIN_TOPIC_RE.search(low) or join_asks_ability(prompt):
+        return []
+    if _JOIN_COUNT_RE.search(low) or _JOIN_STRONG_RE.search(low) or _JOIN_WEAK_RE.search(low):
+        return [{"type": "join_requests", "detail": join_wants_detail(prompt)}]
+    return []
+
+
+def join_ability_note(prompt):
+    """Ai hỏi tới chuyện duyệt người vào server: cho câu chat biết đúng thực tế, khỏi phán bừa là không làm được."""
+    if not _JOIN_TOPIC_RE.search(_join_norm(prompt)):
+        return ""
+    if _join_api_state["ok"] is False:
+        fact = f"Zun ĐÃ THỬ duyệt đơn xin vào server và chưa được, lý do thật: {_join_api_state['why']}."
+    elif _join_api_state["ok"]:
+        fact = "Zun xem được và duyệt / từ chối được đơn xin vào server."
+    else:
+        fact = "Zun có cách xem và duyệt / từ chối đơn xin vào server, chỉ là chưa thử lần nào trên server này nên chưa chắc Discord cho."
+    return (
+        f"\n[Chuyện duyệt người vào server: {fact} Zun chỉ làm khi boss, Vy hoặc Hiếu bảo; đã được bảo thì việc đó được làm và "
+        "báo riêng rồi. Được hỏi 'm duyệt được không' thì trả lời 1 câu ngắn, đúng mức chắc chắn ghi ở trên (chưa thử thì nói là có "
+        "cách, bảo thì thử, chưa dám chắc). Lượt chat này CẤM tự bịa ra số đơn "
+        "hay tên người đang chờ duyệt.]"
+    )
+
+
+async def _join_api(method, guild_id, request_id=None, **kwargs):
+    path = "/guilds/{guild_id}/requests" + ("/id/{request_id}" if request_id else "")
+    params = {"guild_id": guild_id, **({"request_id": request_id} if request_id else {})}
+    return await bot.http.request(discord.http.Route(method, path, **params), **kwargs)
+
+
+def _join_fail(exc, guild, doing):
+    """Đổi lỗi Discord trả về thành câu nói thật cho người ra lệnh."""
+    code, status = getattr(exc, "code", 0), getattr(exc, "status", 0)
+    log.warning("Đơn vào server: %s lỗi HTTP %s, mã %s, %r", doing, status, code, str(getattr(exc, "text", "") or exc)[:200])
+    me = getattr(guild, "me", None)
+    if code == 20001:
+        why = "Discord không cho bot đụng vào đơn xin vào server, chỉ người có quyền mới tự bấm duyệt được"
+    elif status == 403 and me is not None and not me.guild_permissions.kick_members:
+        why = "Zun chưa có quyền đá thành viên (Kick Members), phải có quyền đó mới xem và duyệt đơn được"
+    elif status == 403:
+        why = f"Discord từ chối không cho Zun {doing} (mã lỗi {code})"
+    elif status == 404:
+        why = "Discord báo không có đơn đó, hoặc server chưa bật chế độ đăng ký tham gia"
+    else:
+        why = f"Discord báo lỗi lúc {doing} (HTTP {status}, mã {code})"
+    if status in (401, 403):
+        _join_api_state.update(ok=False, why=why)
+    return why
+
+
+def _join_user_id(item):
+    return str(item.get("user_id") or (item.get("user") or {}).get("id") or "")
+
+
+def _join_name(item):
+    user = item.get("user") or {}
+    return plain_name(str(user.get("global_name") or user.get("username") or _join_user_id(item) or "?"))[:32]
+
+
+async def join_requests_pending(guild):
+    """(danh sách đơn đang chờ duyệt, tổng số). Không lấy được thì LookupError kèm lý do thật."""
+    me = getattr(guild, "me", None)
+    if me is not None and not me.guild_permissions.kick_members:
+        raise LookupError("Zun chưa có quyền đá thành viên (Kick Members), phải có quyền đó mới xem và duyệt đơn xin vào server được")
+    items, seen, total, before = [], set(), 0, None
+    for _ in range(5):
+        params = {"status": "SUBMITTED", "limit": 100}
+        if before:
+            params["before"] = before
+        try:
+            data = await _join_api("GET", guild.id, params=params)
+        except discord.HTTPException as exc:
+            raise LookupError(_join_fail(exc, guild, "xem đơn xin vào server")) from None
+        page = data.get("guild_join_requests") if isinstance(data, dict) else data
+        page = [i for i in (page or []) if isinstance(i, dict) and str(i.get("application_status") or "SUBMITTED") == "SUBMITTED"]
+        if isinstance(data, dict) and isinstance(data.get("total"), int):
+            total = max(total, data["total"])
+        fresh = [i for i in page if i.get("id") not in seen]
+        seen.update(i.get("id") for i in fresh)
+        items.extend(fresh)
+        if len(page) < 100 or not fresh:
+            break
+        before = min(str(i.get("id")) for i in fresh if i.get("id"))
+    _join_api_state.update(ok=True, why="")
+    return items, max(total, len(items))
+
+
+async def _join_list(message, action, prompt_detail):
+    items, total = await join_requests_pending(message.guild)
+    if not total:
+        return "✅ không có ai"
+    if not prompt_detail:
+        return f"✅ {total} người"
+    names = [_join_name(i) for i in items[:JOIN_NAMES_MAX]]
+    more = total - len(names)
+    return f"✅ {total} người: " + ", ".join(names) + (f" và {more} người nữa" if more > 0 else "")
+
+
+async def _join_review(message, action):
+    guild, author = message.guild, message.author
+    decision = _admin_norm(str(action.get("decision") or action.get("action") or "approve"))
+    approve = not (decision in _JOIN_REJECT_WORDS or decision.startswith("rej") or _admin_flag(action.get("approve")) is False)
+    verb = "duyệt" if approve else "từ chối"
+    items, total = await join_requests_pending(guild)
+    if not items:
+        raise LookupError("không có đơn xin vào server nào đang chờ duyệt")
+    target = str(action.get("target") or "").strip()
+    if _admin_is_everyone(target, action) or _admin_norm(target) in {"het", "tat", "toan bo", "ca dam", "tat ca don", "het don"}:
+        picked = [i for i in items if not (approve and not is_owner(author) and _join_user_id(i).isdigit() and int(_join_user_id(i)) in SHUNNED_IDS)]
+        picked = picked[:JOIN_REQ_MAX]
+    elif not target:
+        if len(items) > 1:
+            raise LookupError(f"đang có {total} đơn chờ duyệt, phải nói rõ {verb} ai hay {verb} hết")
+        picked = items
+    else:
+        digits = re.sub(r"\D", "", target)
+        want = _admin_norm(target)
+        if len(digits) >= 15:
+            picked = [i for i in items if _join_user_id(i) == digits]
+        else:
+            def names_of(i):
+                user = i.get("user") or {}
+                return {_admin_norm(str(user.get(k) or "")) for k in ("global_name", "username")} - {""}
+            picked = [i for i in items if want in names_of(i)] or [i for i in items if any(want and want in n for n in names_of(i))]
+            if len(picked) > 1:
+                raise LookupError(f'có {len(picked)} đơn khớp tên "{target}": ' + ", ".join(_join_name(i) for i in picked[:6]) + ", nói rõ hơn là ai")
+        if not picked:
+            raise LookupError(f'không thấy đơn xin vào nào của "{target}" trong {total} đơn đang chờ')
+        uid = _join_user_id(picked[0])
+        if approve and not is_owner(author) and uid.isdigit() and int(uid) in SHUNNED_IDS:
+            raise LookupError("đơn của người đó phải boss bảo thì mới duyệt")
+    if not picked:
+        raise LookupError("không có đơn nào hợp để " + verb)
+    body = {"action": "APPROVED" if approve else "REJECTED"}
+    reason = re.sub(r"\s+", " ", str(action.get("reason") or "")).strip()[:160]
+    if reason and not approve:
+        body["rejection_reason"] = reason
+    done, failed = [], ""
+    for item in picked:
+        try:
+            await _join_api("PATCH", guild.id, request_id=item.get("id"), json=body)
+        except discord.HTTPException as exc:
+            failed = _join_fail(exc, guild, f"{verb} đơn xin vào server")
+            break
+        done.append(_join_name(item))
+        if len(picked) > 5:
+            await asyncio.sleep(0.3)
+    if not done:
+        raise LookupError(failed)
+    text = f"✅ đã {verb} đơn vào server của " + ", ".join(done[:10]) + (f" và {len(done) - 10} người nữa" if len(done) > 10 else "")
+    if failed:
+        text += f"; còn {len(picked) - len(done)} đơn chưa {verb} được vì {failed}"
+    rest = total - len(picked)
+    if rest > 0 and len(picked) > 1:
+        text += f"; còn {rest} đơn nữa chưa đụng tới"
+    return text
+
+
 # ==================== BẢNG THIỆN CẢM ====================
 # Hỏi "m quý ai nhất server", "m ghét ai nhất", "t đứng thứ mấy": thứ hạng do CODE tính (0 token, hỏi lại không đổi) từ
 # số lượt nói chuyện, gần đây còn nói không, đang giận không, từng làm Zun cáu mấy lần; AI chỉ viết lời (1 lượt, model
@@ -5890,7 +6110,7 @@ RULE_VOICE_EVENTS = {"voice_mute", "voice_deafen", "voice_move", "voice_join", "
 RULE_SELF_CAN = {"nick_change", "voice_move"}      # việc người ta tự làm với chính mình được (và Discord không ghi nhật ký)
 RULE_COMMAND_TYPES = {"auto_rule", "cancel_auto_rule", "list_auto_rules", "edit_auto_rule"}
 RULE_OWNER_ONLY_ACTS = {"ban", "kick", "delete_channel"}
-RULE_BANNED_ACTS = RULE_COMMAND_TYPES | {"delete_role", "unban", "create_invite"}
+RULE_BANNED_ACTS = RULE_COMMAND_TYPES | {"delete_role", "unban", "create_invite", "join_requests", "review_join_requests"}
 _RULE_ECHO_OF = {
     "voice_mute": "voice_mute", "voice_deafen": "voice_deafen", "voice_move": "voice_move", "voice_kick": "voice_leave",
     "voice_disconnect": "voice_leave", "set_nickname": "nick_change", "add_role": "role_add", "remove_role": "role_remove",
@@ -10115,6 +10335,7 @@ async def ai_chat(gid, key, prompt, extra_context="", user_name="", image_blocks
         chat_rule += ADMIN_NO_FAKE_NOTE
     elif is_girlfriend and ADMIN_HINT_RE.search(prompt or ""):
         chat_rule += GF_NO_FAKE_NOTE
+    chat_rule += join_ability_note(prompt)
     # Hỏi chuyện mute/ban/timeout: chỉ nói sự thật, không nhận vơ việc Zun không làm.
     # Xét cả 2 lượt ngay trước để câu nối kiểu "đang hỏi", "thế ai" vẫn giữ đúng chủ đề.
     mod_topic = " ".join(
@@ -11713,6 +11934,14 @@ ADMIN_INTENT_PROMPT = (
     'unless, num, unless_num, word (ý như ở auto_rule), clear (DANH SÁCH điều kiện cần bỏ: "num", "unless_num", "unless", "has", "word"). '
     '"với X phải trên N%" mà X đang là người được chừa ra thì là unless ["X"], unless_num ">N".\n'
     '- list_auto_rules: hỏi đang dặn bot những việc tự động gì ("m đang canh gì cho t", "mấy việc t dặn m").\n'
+    '- join_requests: HỎI về đơn xin vào server đang chờ duyệt ("có ai cần duyệt đơn không", "bao nhiêu người đang chờ duyệt", '
+    '"mấy đơn xin vào sv", "những ai đang xin vào"). Tham số: detail (true CHỈ khi họ hỏi cụ thể LÀ NHỮNG AI / xin tên / bảo liệt '
+    'kê, kể cả câu nối tiếp cụt "những ai", "ai v", "kể tên đi" ngay sau khi Zun vừa báo số đơn; hỏi có ai không / còn ai không / bao nhiêu thì false). Hỏi Zun CÓ LÀM ĐƯỢC việc '
+    'duyệt không ("m duyệt được người ta vô server không") thì KHÔNG phải việc này: actions rỗng.\n'
+    '- review_join_requests: DUYỆT hoặc TỪ CHỐI đơn xin vào server của người CHƯA vào server ("duyệt hết đi", "duyệt thằng abc", '
+    '"duyệt cho nó vào server", "từ chối đơn của xyz", "không duyệt thằng đó"). Tham số: decision ("approve" | "reject"), target '
+    '(tên / id người gửi đơn đúng như người ra lệnh gõ; "all" khi bảo duyệt / từ chối hết; nhiều người thì mỗi người một action; '
+    'chỉ nói "duyệt đi" ngay sau khi Zun vừa kể đơn thì "all"), reason (lý do từ chối, tuỳ chọn). Khác kick / ban (người ĐÃ ở trong server).\n'
     'ĐẠI TỪ trong lời người ra lệnh: "m", "mày", "bot", "zun", "bản thân m", "chính m" = BOT ZUN; '
     '"t", "tao", "tôi", "mình" (và "anh", "em" khi họ tự xưng) = CHÍNH NGƯỜI RA LỆNH. Với bot, người ra lệnh và người được TAG thì '
     'target điền bằng id số ghi trong phần ngữ cảnh, không điền "self", "me", "t", "m".\n'
@@ -11768,7 +11997,8 @@ ADMIN_HINT_RE = re.compile(
     r"|tăng|giảm|giới hạn|tối đa|\blimit\b|\bslot\b|cho phép|chặn|\bmở\b|\bẩn\b|số người"
     r"|bất cứ ai|bất kỳ ai|\bhễ\b|mỗi khi|mỗi lần|từ giờ|lần sau|tự động|\bcanh\b|\bdặn\b|\bloa\b|\bai\b[^?]{2,40}\bthì\b"
     r"|\bkéo\b|\blôi\b|\bbế\b|\bxách\b|\btống\b|\bđem\b|\bđẩy\b|\blùa\b|\bquăng\b"
-    r"|chủ đề|\btopic\b|avatar|\bavt\b|ảnh đại diện|\bping\b|\btag\b|ban đầu|tên gốc)"
+    r"|chủ đề|\btopic\b|avatar|\bavt\b|ảnh đại diện|\bping\b|\btag\b|ban đầu|tên gốc"
+    r"|duyệt|duyet|đơn xin|đơn vào|đơn đăng ký|đơn tham gia|xin vào|từ chối|đơn đang chờ|đơn chờ|mấy đơn|bao nhiêu đơn|đơn nào)"
 )
 # MẠCH LỆNH: vừa bảo Zun làm việc trên server (hoặc Zun vừa làm xong) thì trong 10 phút, câu nối tiếp của chính người đó
 # ở kênh đó ("ngẫu nhiên đi", "cái thứ 2", "ừ làm đi") vẫn được đưa qua bộ đọc lệnh dù không có từ khoá nào.
@@ -13199,6 +13429,10 @@ async def _run_admin_action(message, action):
         topic = re.sub(r"\s+", " ", str(action.get("topic") or "")).strip()[:1000]
         await ch.edit(topic=topic or None, reason=reason)
         return f'✅ đã đặt chủ đề kênh #{ch.name} là "{topic}"' if topic else f"✅ đã xoá chủ đề kênh #{ch.name}"
+    if a_type == "join_requests":
+        return await _join_list(message, action, join_wants_detail(getattr(message, "content", ""), action.get("detail")))
+    if a_type == "review_join_requests":
+        return await _join_review(message, action)
     if a_type == "show_avatar":
         member = await _admin_find_member(message, str(target or message.author.id))
         if member is None:
@@ -13233,7 +13467,7 @@ _ADMIN_ACT_VN = {
     "create_invite": "tạo link mời", "delete_messages": "xoá tin nhắn", "purge": "xoá tin nhắn", "pin_message": "ghim tin",
     "unpin_message": "bỏ ghim tin", "lock_channel": "khoá kênh", "unlock_channel": "mở khoá kênh", "voice_limit": "đặt số người tối đa",
     "channel_permission": "chỉnh quyền của kênh", "set_topic": "đặt chủ đề kênh", "rename_server": "đổi tên server", "unban": "gỡ ban", "mute": "cho im",
-    "unmute": "gỡ timeout",
+    "unmute": "gỡ timeout", "join_requests": "xem đơn xin vào server", "review_join_requests": "duyệt đơn xin vào server",
 }
 MIXED_VOICE_RULE = (
     "[Zun vừa làm theo lời người đang nhắn: có việc xong, có việc CHƯA làm được; kết quả thật của từng việc ghi ở cuối tin. Nhắn 1 "
@@ -13409,11 +13643,14 @@ def _admin_fix_actions(message, prompt, actions):
         actions = _admin_redo_guess(message, prompt)
     asked_low = _nfc_low(re.sub(r"<[@#][!&]?\d+>", " ", prompt or "")).strip()
     if actions and _ADMIN_QUESTION_RE.match(asked_low) and not re.search(r"(?<!\w)(?:thì|thi|hễ)(?!\w)", asked_low):
-        keep = [a for a in actions if str(a.get("type") or "").lower() in ("list_auto_rules", "show_avatar")]
+        keep = [a for a in actions if str(a.get("type") or "").lower() in ("list_auto_rules", "show_avatar", "join_requests")]
         if len(keep) != len(actions):
             # "ai đang có role admin" là câu HỎI: từng bị trích thành cấp quyền kênh cho role Admin.
             log.info("Admin parse: câu hỏi (%r) mà bị trích ra việc, bỏ", asked_low[:60])
         actions = keep
+    if actions and join_asks_ability(prompt) and all(str(a.get("type") or "").lower() == "join_requests" for a in actions):
+        log.info("Admin parse: hỏi Zun có duyệt được không mà bị trích thành đếm đơn, bỏ để câu chat trả lời")
+        actions = []
     if not actions or message.guild is None:
         return actions
     if re.search(r"(?i)(?<!\w)(?:tạo|tao|lập|lap)(?!\w)", prompt or ""):
@@ -13452,7 +13689,7 @@ def _admin_fix_actions(message, prompt, actions):
     for action in actions:
         a_type = str(action.get("type") or "").strip().lower()
         target = str(action.get("target") or "").strip()
-        if a_type not in RULE_COMMAND_TYPES and target and named:
+        if a_type not in RULE_COMMAND_TYPES and a_type not in JOIN_REQ_TYPES and target and named:
             target_n = _admin_norm(target)
             is_author = target == str(author.id) or target_n in ADMIN_AUTHOR_WORDS
             is_bot = target == str(bot_id) or target_n in ADMIN_SELF_WORDS
@@ -13626,6 +13863,10 @@ async def parse_owner_admin_actions(message, prompt, ref=None, pending=None):
         if watch:
             log.info("Admin parse: câu canh xoá tin / huỷ canh, đọc thẳng ra %s việc (%s)", len(watch), watch[0]["type"])
             return watch, True
+        asked = _join_guess(message, prompt)
+        if asked:
+            log.info("Admin parse: câu hỏi về đơn xin vào server, đọc thẳng (kể tên=%s)", asked[0].get("detail"))
+            return asked, True
     bot_id = bot.user.id if bot.user else 0
     mention_lines = [
         f"- {m.display_name} (id {m.id})" for m in message.mentions if m.id != bot_id
@@ -13813,7 +14054,7 @@ async def run_owner_admin_actions(message, prompt, actions):
         try:
             # Discord rate-limit (vd đổi tên kênh 2 lần/10 phút) làm discord.py ngủ chờ
             # cả chục phút -> bot treo "đang nhập". Quá 15s là huỷ, báo thẳng.
-            slow = str(action.get("type") or "").strip().lower() in {"delete_messages", "purge"}
+            slow = str(action.get("type") or "").strip().lower() in {"delete_messages", "purge"} | JOIN_REQ_TYPES
             results.append(await asyncio.wait_for(_run_admin_action(message, action), timeout=60 if slow else 15))
         except asyncio.TimeoutError:
             results.append(
@@ -13849,7 +14090,9 @@ async def run_owner_admin_actions(message, prompt, actions):
     if results and all(item.startswith("✅") for item in results) and "http" in summary:
         said = "\n".join(item.replace("✅ đã ", "", 1).replace("✅", "").strip() for item in results)
     kinds = {str(action.get("type") or "").strip().lower() for action in actions}
-    if results and all(item.startswith("✅") for item in results) and "http" not in summary:
+    if kinds == {"join_requests"} and results and all(item.startswith("✅") for item in results):
+        said = results[-1].replace("✅", "").strip()      # hỏi đơn xin vào: trả đúng con số (hoặc đúng tên), không thêm gì
+    elif results and all(item.startswith("✅") for item in results) and "http" not in summary:
         # Làm xong hết: nói như người đang chat, không đọc biên bản. Riêng link mời thì phải đưa nguyên văn.
         done = "; ".join(item.replace("✅ đã ", "", 1).replace("✅", "").strip() for item in results)
         rule = None if kinds <= MOD_PEOPLE_ACTIONS else SAY_VOICE_RULE
@@ -14331,6 +14574,7 @@ def build_help_text():
         "`/quy` xem Zun quý m cỡ nào\n"
         "`@Zun ghép đôi đi` lúc đang ngồi voice: Zun bốc cặp trai – gái ngẫu nhiên cho cả phòng, `ghép lại` để bốc vòng mới; Zun đoán sai thì nhắn `@Zun t là nữ` / `t là nam`\n"
         "`@Zun ai tắt mic t thì mở lại` dặn trước, Zun tự làm mỗi khi chuyện đó xảy ra (người được ra lệnh mới dặn được)\n"
+        "`@Zun có ai cần duyệt đơn không` xem số đơn xin vào server, `những ai` để kể tên, `duyệt hết đi` / `từ chối thằng abc` (người được ra lệnh mới dùng được)\n"
         "`/ask` hỏi AI\n"
         "`/mood` đổi mood admin\n"
         "`/trinho` xem Zun nhớ gì về m\n"
