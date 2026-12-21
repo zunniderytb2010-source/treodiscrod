@@ -2359,6 +2359,194 @@ Luật:
 - Kể như chính m ngồi hóng được ("t thấy", "nãy t hóng được"). KHÔNG nhắc tới chữ "sổ ghi", "log" hay việc bot ghi lại tin nhắn."""
 
 
+# ---- "X CÓ SPAM KHÔNG": đếm thẳng trong sổ ghi, không đoán theo mấy tin cuối của kênh đang đứng ----
+SPAM_WORD_RE = re.compile(r"\bspam\b")
+SPAM_QUESTION_RE = re.compile(r"\b(?:khong|ko|k|kh|hong|hem|hok|chua|gi|j|bao nhieu|may|nao|a|ha|the|vay|ai)\b")
+# "dọn spam đi", "đừng spam", "ping thằng X 5 lần", "ai spam thì mute" là LỆNH / lời dặn, không phải hỏi.
+SPAM_ORDER_RE = re.compile(
+    r"\b(?:xoa|don|del|delete|clear|cam|mute|kick|dung|thoi|ping|tag|canh|ghim|chan|khoa|timeout|thi|gui|nhan cho|la gi|la j|nghia)\b"
+)
+_SPAM_NAME_STOP = set(
+    "spam khong cai nay gio hom qua kenh server nao the vay dang vua moi roi chua thang con dua may zun bot tin nhan gi "
+    "nhieu qua trong day ngay tieng phut chat noi".split()
+)
+SPAM_BURST_SECONDS = 60
+
+
+def _spam_people(message, prompt, plain):
+    """Người được hỏi tới: tag trước, rồi tên thành viên, rồi tên trong sổ ghi (để thấy cả bot khác và người đã rời server)."""
+    bot_id = bot.user.id if bot.user else 0
+    ids = [m.id for m in message.mentions if m.id != bot_id]
+    if ids:
+        return ids[:3]
+    try:
+        ids = [m.id for m in _admin_named_members(message, prompt)]
+    except Exception:
+        ids = []
+    if ids:
+        return ids[:3]
+    words = {w for w in plain.split() if len(w) >= 3 and w not in _SPAM_NAME_STOP}
+    if not words:
+        return []
+    seen = {}
+    for index, entry in enumerate(reversed(server_log.get(message.guild.id, ()))):
+        if index > 4000:
+            break
+        uid = entry.get("u")
+        if entry.get("k") == "m" and uid and uid != bot_id and uid not in seen:
+            seen[uid] = norm_vn(entry.get("n", ""))
+    for member in getattr(message.guild, "members", None) or []:
+        if member.id != bot_id:
+            seen[member.id] = f"{norm_vn(member.display_name)} {norm_vn(member.name)} {seen.get(member.id, '')}"
+    return [uid for uid, name in seen.items() if words & set(name.split())][:3]
+
+
+def parse_spam_request(prompt, message):
+    """'esch nó có spam cái gì không', 'nãy có ai spam không', '@X spam gì thế'. None = không phải câu hỏi về spam."""
+    plain = norm_vn(prompt)
+    if not SPAM_WORD_RE.search(plain) or SPAM_ORDER_RE.search(plain):
+        return None
+    if not (SPAM_QUESTION_RE.search(plain) or "?" in (prompt or "")):
+        return None
+    since, until, label, _ = _parse_recap_window(plain, "drama")
+    channels = [c.id for c in message.channel_mentions]
+    if not channels and re.search(r"\b(?:kenh nay|o day|trong nay|cho nay)\b", plain):
+        channels = [message.channel.id]
+    return {
+        "mode": "spam", "since": since, "until": until, "label": label, "widen": False,
+        "channels": channels, "users": _spam_people(message, prompt, plain),
+    }
+
+
+def _spam_scan(items):
+    """Số liệu về tin của MỘT người (đã xếp theo giờ): dồn dập cỡ nào, lặp lại bao nhiêu, bị xoá mấy tin."""
+    times = [e["t"] for e in items]
+    best, best_at, start = 0, 0, 0
+    for index, stamp in enumerate(times):
+        while stamp - times[start] > SPAM_BURST_SECONDS:
+            start += 1
+        if index - start + 1 > best:
+            best, best_at = index - start + 1, start
+    keys = [(norm_vn(e.get("x", ""))[:80] or f"[{e.get('a', '')}]") for e in items]
+    counts = defaultdict(int)
+    for key in keys:
+        counts[key] += 1
+    top_key = max(counts, key=counts.get)
+    run, longest = 1, 1
+    for index in range(1, len(keys)):
+        run = run + 1 if keys[index] == keys[index - 1] and times[index] - times[index - 1] <= 300 else 1
+        longest = max(longest, run)
+    top_entry = next(e for e, key in zip(items, keys) if key == top_key)
+    by_channel = defaultdict(int)
+    for e in items:
+        by_channel[e.get("cn", "?")] += 1
+    level = 0
+    if best >= 4 or longest >= 3 or counts[top_key] >= 4:
+        level = 1
+    if best >= 6 or longest >= 4 or counts[top_key] >= 6:
+        level = 2
+    return {
+        "n": len(items), "burst": best, "burst_items": items[best_at:best_at + best], "repeat": counts[top_key],
+        "repeat_text": (top_entry.get("x") or f"[{top_entry.get('a', '')}]")[:80], "run": longest,
+        "deleted": sum(1 for e in items if e.get("d")), "channels": dict(by_channel), "level": level,
+    }
+
+
+SPAM_VERDICT = {
+    0: "KHÔNG có dấu hiệu spam",
+    1: "hơi dồn dập / có lặp lại, CHƯA tới mức spam rõ ràng",
+    2: "CÓ dấu hiệu spam rõ",
+}
+
+
+async def answer_spam(message, prompt, request):
+    """Trả lời 'X có spam không' / 'có ai spam không' theo số đếm thật trong sổ ghi."""
+    guild = message.guild
+    bot_id = bot.user.id if bot.user else 0
+    visible = _visible_checker(guild, message.author, message.channel)
+    all_entries = list(server_log.get(guild.id, ()))
+    _last_recap[(message.channel.id, message.author.id)] = (time.time(), {k: v for k, v in request.items() if k != "followup"})
+    if not all_entries:
+        recap_stats["local"] += 1
+        return "t vừa dậy xong, nãy giờ có gì t chịu"
+    first = all_entries[0]["t"]
+    since_note = f", mà t mới online từ {_hm(first)} nên trước đó t không biết" if first > request["since"] + 600 else ""
+    by_user = defaultdict(list)
+    for entry in all_entries:
+        if entry.get("k") != "m" or entry.get("u") in (None, bot_id) or entry.get("m") == message.id:
+            continue
+        if not (request["since"] <= entry["t"] <= request["until"]) or not visible(entry.get("c", 0)):
+            continue
+        if request["channels"] and entry.get("c") not in request["channels"]:
+            continue
+        by_user[entry["u"]].append(entry)
+
+    def name_of(uid):
+        member = guild.get_member(uid)
+        if member is not None:
+            return plain_name(member.display_name)
+        return next((e.get("n", "?") for e in reversed(by_user.get(uid, [])) if e.get("n")), "người đó")
+
+    wanted = request["users"]
+    if wanted:
+        scans = {uid: _spam_scan(by_user[uid]) for uid in wanted if by_user.get(uid)}
+        if not scans:
+            recap_stats["local"] += 1
+            return f"{request['label']} t không thấy {name_of(wanted[0])} nhắn gì ở chỗ t xem được{since_note}"
+    else:
+        scans = {uid: _spam_scan(items) for uid, items in by_user.items()}
+        scans = {uid: scan for uid, scan in scans.items() if scan["level"] >= 1}
+        scans = dict(sorted(scans.items(), key=lambda kv: (-kv[1]["level"], -kv[1]["burst"]))[:3])
+        if not scans:
+            recap_stats["local"] += 1
+            return f"{request['label']} t không thấy ai spam{since_note}"
+    blocks = []
+    for uid, scan in scans.items():
+        where = ", ".join(f"#{name} {count} tin" for name, count in sorted(scan["channels"].items(), key=lambda kv: -kv[1])[:3])
+        peak = scan["burst_items"]
+        rows = [
+            f"[{name_of(uid)}, {request['label']}]",
+            f"- tổng {scan['n']} tin ({where})",
+            f"- dồn dập nhất: {scan['burst']} tin trong 1 phút lúc {_hm(peak[0]['t'])} ở #{peak[0].get('cn', '?')}",
+            f"- câu lặp nhiều nhất: \"{scan['repeat_text']}\" {scan['repeat']} lần (liền nhau nhiều nhất {scan['run']} lần)",
+        ]
+        if scan["deleted"]:
+            rows.append(f"- {scan['deleted']} tin đã bị xoá")
+        rows.append(f"- đánh giá theo số đếm: {SPAM_VERDICT[scan['level']]}")
+        if scan["level"] >= 1:
+            rows.append("- mấy tin lúc dồn dập nhất: " + " | ".join((e.get("x") or f"[{e.get('a', '')}]")[:60] for e in peak[:8]))
+        blocks.append("\n".join(rows))
+    facts = "\n\n".join(blocks)
+    signature = hash(("spam", tuple(wanted), facts, prompt if request.get("followup") else ""))
+    cached = _recap_cache.get(signature)
+    if cached and time.time() - cached[1] < RECAP_CACHE_SECONDS:
+        recap_stats["cache"] += 1
+        return cached[0]
+    system = RECAP_SYSTEM_PROMPT + (
+        "\nLần này người ta hỏi chuyện SPAM. Bên dưới là SỐ ĐẾM THẬT từ sổ ghi, đã đếm sẵn. Trả lời CÓ hay KHÔNG trước, đúng theo "
+        "dòng 'đánh giá theo số đếm'; có thì nói thêm spam cái gì, ở kênh nào, khoảng mấy giờ, cỡ bao nhiêu tin. Tối đa 2 câu "
+        "ngắn. CẤM bịa thêm tin nhắn hay con số không có bên dưới; cấm chép nguyên dãy gạch đầu dòng."
+    )
+    address = addressing_rule(message.author.id)
+    if message.author.id == GIRLFRIEND_ID:
+        system += "\nNgười hỏi là Nấm, người yêu của Zun: trả lời dịu, xưng anh gọi em (thay cho t-m ở trên)."
+    elif address:
+        system += "\n" + address
+    user_text = f"Câu hỏi của {plain_name(message.author.display_name)}: {prompt[:300]}\n\n[SỐ ĐẾM THẬT{since_note}]\n{facts}"
+    raw = await _claude([{"role": "system", "content": system}, {"role": "user", "content": user_text}], max_tokens=300, temperature=0.3)
+    answer = re.sub(r"<@!?\d+>|@(?=everyone|here)", "", strip_meta_reasoning(raw or "").strip())[:800].strip()
+    if not answer:
+        raise ValueError("empty spam answer")
+    if message.author.id == GIRLFRIEND_ID:
+        answer = soften_for_nam(answer)
+    recap_stats["ai"] += 1
+    if len(_recap_cache) > 60:
+        _recap_cache.clear()
+    _recap_cache[signature] = (answer, time.time())
+    log.info("Hỏi spam của %s: %s người được soi, mức %s", message.author, len(scans), [scan["level"] for scan in scans.values()])
+    return answer
+
+
 def _parse_recap_window(plain, mode):
     """Trả (từ, đến, nhãn, có_nới_rộng_được_không) theo lời người hỏi."""
     now = time.time()
@@ -2388,6 +2576,9 @@ def parse_recap_request(prompt, message, ref=None):
     words = plain.split()
     bot_id = bot.user.id if bot.user else 0
     people = [m for m in message.mentions if m.id != bot_id and not m.bot]
+    spam_request = parse_spam_request(prompt, message)
+    if spam_request:
+        return spam_request
     mode = None
     if DRAMA_RE.search(plain):
         mode = "drama"
@@ -2576,6 +2767,8 @@ async def answer_recap(message, prompt, request):
     if str(guild.id) in guild_log_off:
         recap_stats["local"] += 1
         return "server này t không theo dõi nên chịu"
+    if request.get("mode") == "spam":
+        return await answer_spam(message, prompt, request)
     lines, stats = select_recap_lines(guild, message.author, message.channel, request, message.id)
     _last_recap[(message.channel.id, message.author.id)] = (time.time(), {k: v for k, v in request.items() if k != "followup"})
     if not stats["first"]:
