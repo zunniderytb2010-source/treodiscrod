@@ -32,8 +32,7 @@ DISCORD_TOKEN = os.getenv("DISCORD_TOKEN")
 OWNER_ID = int(os.getenv("OWNER_ID", "1191954573200457758"))
 GIRLFRIEND_ID = int(os.getenv("GIRLFRIEND_ID", "1197183310342914150"))
 GIRLFRIEND_ID2 = int(os.getenv("GIRLFRIEND_ID2", "0"))
-# VIP = boss + 2 người yêu: chat chạy GLM z.ai riêng (không đốt key Gemini), được vào
-# phiên hội thoại liên tục nhóm. CHỈ boss có quyền ra lệnh admin.
+# VIP = boss + 2 người yêu: được vào phiên hội thoại liên tục nhóm. CHỈ boss có quyền ra lệnh admin.
 VIP_IDS = {OWNER_ID, GIRLFRIEND_ID, GIRLFRIEND_ID2} - {0}
 # NGƯỜI ZUN TÔN TRỌNG TUYỆT ĐỐI: id -> (tên, Zun gọi họ là gì). Zun luôn xưng "tôi", không bao giờ bất kính,
 # và nghe theo mọi sắp xếp / thay đổi server họ bảo (mute, kick, role, kênh...) như lời boss.
@@ -89,20 +88,6 @@ def _load_gemini_keys():
 
 GEMINI_KEYS = _load_gemini_keys()
 
-# z.ai GLM: AI RIÊNG cho CHỦ BOT chat (không đụng quota Gemini của mọi người).
-# Mọi người dùng Gemini; hết key Gemini là họ hết dùng, còn chủ bot vẫn chạy bằng GLM.
-ZAI_API_KEY = (os.getenv("ZAI_API_KEY") or "").strip()
-ZAI_MODEL = (os.getenv("ZAI_MODEL") or "glm-5.2").strip() or "glm-5.2"
-# Tách model theo việc: chat tán gẫu (nhiều lượt, model rẻ/free là đủ) vs trích lệnh admin
-# (hiếm lượt nhưng cần chuẩn, mute nhầm người là toang). Không set thì cả 2 dùng ZAI_MODEL.
-ZAI_CHAT_MODEL = (os.getenv("ZAI_CHAT_MODEL") or "").strip() or ZAI_MODEL
-ZAI_ADMIN_MODEL = (os.getenv("ZAI_ADMIN_MODEL") or "").strip() or ZAI_MODEL
-# GLM có lúc treo cả phút (boss chờ 60s mới được rep): quá 30s là bỏ, rơi về Gemini.
-ZAI_TIMEOUT = float(os.getenv("ZAI_TIMEOUT", "30"))
-# Tin có ẢNH thì model text không đọc được -> tự chuyển qua model vision này.
-# z.ai: glm-5v-turbo ($1.2/$4), glm-4.6v ($0.3/$0.9), glm-4.6v-flash (free).
-ZAI_VISION_MODEL = (os.getenv("ZAI_VISION_MODEL") or "glm-5v-turbo").strip() or "glm-5v-turbo"
-ZAI_API_URL = "https://api.z.ai/api/paas/v4/chat/completions"
 
 MODEL = GEMINI_MODEL
 MAX_PROMPT_CHARS = 3000
@@ -2368,8 +2353,15 @@ SPAM_ORDER_RE = re.compile(
 )
 _SPAM_NAME_STOP = set(
     "spam khong cai nay gio hom qua kenh server nao the vay dang vua moi roi chua thang con dua may zun bot tin nhan gi "
-    "nhieu qua trong day ngay tieng phut chat noi".split()
+    "nhieu qua trong day ngay tieng phut chat noi vu chuyen ke chi tiet lai tom tat tac drama sao out bi lam cho xem "
+    "nhom group thoat het cua voi nhau chui cai kia ban ong anh chi toi tao minh nguoi tai".split()
 )
+# "kể chi tiết vụ luynx", "tóm tắt vụ @X", "luynx sao lại out server", "thằng A bị gì thế": hỏi CHUYỆN của một người.
+RECAP_STORY_RE = re.compile(
+    r"\b(?:vu|ke (?:chi tiet|lai|ro|het)|tom ta[tc]|drama|bi (?:gi|j|sao|lam sao)|sao (?:lai )?(?:out|roi|bi|bo)"
+    r"|(?:out|roi|thoat) (?:server|sv|nhom|group))\b"
+)
+RECAP_STORY_ORDER_RE = re.compile(r"\b(?:xoa|canh|ghim|del|delete|don)\b")
 SPAM_BURST_SECONDS = 60
 
 
@@ -2580,7 +2572,14 @@ def parse_recap_request(prompt, message, ref=None):
     if spam_request:
         return spam_request
     mode = None
-    if DRAMA_RE.search(plain):
+    story_ids = []
+    if RECAP_STORY_RE.search(plain) and not RECAP_STORY_ORDER_RE.search(plain) and not _COURT_STRONG_RE.search(plain):
+        has_material = bool(message.attachments) or bool(ref and len(getattr(ref, "content", "") or "") > 200)
+        if not has_material:
+            story_ids = [uid for uid in _spam_people(message, prompt, plain) if uid != message.author.id]
+    if story_ids:
+        mode = "story"
+    elif DRAMA_RE.search(plain):
         mode = "drama"
     elif RECAP_RE.search(plain):
         mode = "recap"
@@ -2599,13 +2598,13 @@ def parse_recap_request(prompt, message, ref=None):
             request["followup"] = True
             return request
         return None
-    since, until, label, widen = _parse_recap_window(plain, mode)
+    since, until, label, widen = _parse_recap_window(plain, "drama" if mode == "story" else mode)
     channels = [c.id for c in message.channel_mentions]
     if not channels and re.search(r"\b(?:kenh nay|o day|trong nay|cho nay)\b", plain):
         channels = [message.channel.id]
     return {
         "mode": mode, "since": since, "until": until, "label": label, "widen": widen,
-        "channels": channels, "users": [m.id for m in people],
+        "channels": channels, "users": story_ids if mode == "story" else [m.id for m in people],
     }
 
 
@@ -2727,6 +2726,9 @@ def select_recap_lines(guild, viewer, here, request, skip_message_id=0):
         lively = [b for b in bursts if b["authors"] >= 2 and len(b["items"]) >= 4]
     if request["users"]:
         wanted = set(request["users"])
+        if request.get("widen") and not any(e.get("u") in wanted for e in entries):
+            entries = pick(until - 24 * 3600)        # trong khoảng hỏi người đó không có gì: nhìn rộng ra cả ngày
+            bursts, events = _build_bursts(entries)
         bursts = [b for b in bursts if any(e.get("u") in wanted for e in b["items"])]
         events = [e for e in events if e.get("u") in wanted]
         lively = bursts
@@ -2787,7 +2789,13 @@ async def answer_recap(message, prompt, request):
     if cached and time.time() - cached[1] < RECAP_CACHE_SECONDS:
         recap_stats["cache"] += 1
         return cached[0]
-    if request["mode"] == "drama":
+    if request["mode"] == "story":
+        ask = (
+            "Người hỏi muốn nghe CHI TIẾT vụ của (những) người được nhắc: họ đã nói / làm gì, với ai, vì sao, bị xử ra sao "
+            "(xoá tin, timeout, AutoMod...) và kết cục (rời server, làm hoà, chưa xong). Kể theo thứ tự thời gian, 3-8 dòng "
+            "ngắn, chỉ kể phần dính tới họ, không lan sang chuyện phiếm của người khác."
+        )
+    elif request["mode"] == "drama":
         ask = "Người hỏi muốn biết có DRAMA / cãi vã / căng thẳng gì. Kể lại đúng vụ đó; không có thì nói không có."
     elif request["users"]:
         ask = "Người hỏi muốn biết (những) người được nhắc đã nói / làm gì. Chỉ kể phần của họ."
@@ -2808,10 +2816,14 @@ async def answer_recap(message, prompt, request):
         + (f"; {since_note}" if stats["first"] > request["since"] + 600 else "")
         + "]\n" + "\n".join(lines)
     )
-    raw = await _claude(
-        [{"role": "system", "content": system}, {"role": "user", "content": user_text}],
-        max_tokens=500, temperature=0.4,
-    )
+    ask_messages = [{"role": "system", "content": system}, {"role": "user", "content": user_text}]
+    raw, used = "", ""
+    if _strong_budget("recap"):
+        raw, used = await _gemini_strong(
+            ask_messages, RECAP_MODELS, max_tokens=4000, temperature=0.4, max_keys=4, deadline=RECAP_STRONG_TIMEOUT, stagger=2.0,
+        )
+    if not raw:
+        raw = await _claude(ask_messages, max_tokens=500, temperature=0.4)
     answer = strip_meta_reasoning(raw or "").strip()
     answer = re.sub(r"<@!?\d+>|@(?=everyone|here)", "", answer)[:1500].strip()
     if not answer:
@@ -2823,8 +2835,8 @@ async def answer_recap(message, prompt, request):
         _recap_cache.clear()
     _recap_cache[signature] = (answer, time.time())
     log.info(
-        "Recap %s cho %s: %s dòng sổ ghi (~%s ký tự) từ %s tin trong khoảng hỏi",
-        request["mode"], message.author, len(lines), len(user_text), stats["entries"],
+        "Recap %s cho %s: %s dòng sổ ghi (~%s ký tự) từ %s tin trong khoảng hỏi, model %s",
+        request["mode"], message.author, len(lines), len(user_text), stats["entries"], used or "model chat",
     )
     return answer
 
@@ -2837,11 +2849,16 @@ COURT_MODELS = [m.strip() for m in os.getenv("COURT_MODELS", "gemini-helium,gemi
 AFFECTION_MODELS = [m.strip() for m in os.getenv("AFFECTION_MODELS", "gemini-3.5-flash").split(",") if m.strip()]
 COURT_DAILY_CAP = int(os.getenv("COURT_DAILY_CAP", "80") or 80)      # trần số lượt gọi model cao mỗi ngày (toà án + thiện cảm)
 COURT_TIMEOUT = float(os.getenv("COURT_TIMEOUT", "60") or 60)
+# Tóm tắt / kể drama / kể vụ của một người cũng chạy model cao. Model cao hay nghẽn (503) hoặc treo cả phút, nên chờ
+# ngắn thôi rồi rơi về model chat, không để người hỏi ngồi đợi.
+RECAP_MODELS = [m.strip() for m in os.getenv("RECAP_MODELS", "gemini-helium").split(",") if m.strip()]
+RECAP_STRONG_TIMEOUT = float(os.getenv("RECAP_STRONG_TIMEOUT", "26") or 26)
+RECAP_DAILY_CAP = int(os.getenv("RECAP_DAILY_CAP", "80") or 80)
 COURT_MAX_LINES = 110
 COURT_LINE_CHARS = 200
 COURT_CACHE_SECONDS = 15 * 60
 _court_cache = {}                     # chữ ký vụ việc -> (câu phán, mốc): gọi xử lại ngay thì không tốn lượt nữa
-_court_day = {"day": "", "count": 0}
+_court_day = {"day": "", "count": 0, "recap": 0}
 court_stats = {"strong": 0, "plain": 0, "cache": 0}
 
 _COURT_STRONG_RE = re.compile(
@@ -2931,11 +2948,16 @@ def parse_court_request(prompt, message, ref=None):
     since, until, label, widen = _parse_recap_window(plain, "drama")
     channels = [c.id for c in message.channel_mentions]
     last = _last_recap.get((message.channel.id, message.author.id))
+    hint = []
+    if last and time.time() - last[0] < 900 and not users:
+        # vừa nghe Zun kể vụ của ai đó xong hỏi "thế ai sai": xử đúng vụ của người đó
+        hint = [uid for uid in (last[1].get("users") or []) if uid != message.author.id][:2]
     if last and time.time() - last[0] < 600 and not users and widen:
         # vừa nghe Zun kể drama xong hỏi "thế ai sai": xử đúng vụ vừa kể
         since, label = min(since, last[1]["since"]), last[1]["label"]
         channels = channels or list(last[1].get("channels") or [])
     return {
+        "hint": hint, "drama": bool(DRAMA_RE.search(plain) or re.search(r"\bvu\b", plain)),
         "users": users[:4], "self": bool(_COURT_SELF_RE.search(plain)), "strong": strong, "anchor": anchor,
         "appeal": bool(_COURT_APPEAL_RE.search(plain)),
         "fresh": bool(_COURT_FRESH_RE.search(plain)) and (message.author.id == OWNER_ID or message.author.id in RESPECTED),
@@ -2966,7 +2988,7 @@ def _court_pick(guild, viewer, here, request, skip_id=0, entries=None):
     source = entries if entries is not None else list(server_log.get(guild.id, ()))
     here_id = getattr(here, "id", 0)
     until = request["until"]
-    wanted = set(request["users"])
+    wanted = set(request["users"]) | set(request.get("hint") or ())
     if request["self"]:
         wanted.add(viewer.id)
 
@@ -3021,12 +3043,16 @@ def _court_pick(guild, viewer, here, request, skip_id=0, entries=None):
             break
     if not request["strong"] and not want and not request["anchor"]:
         # chỉ buột miệng "ai sai" mà không nói xử ai: phải là vụ vừa mới xảy ra, không lôi chuyện cũ ra phán
-        candidates = [b for b in candidates if b["end"] >= until - 3600]
+        # (trừ khi họ nói rõ là "vụ chửi nhau / drama nãy": khi đó vụ nóng trong khoảng hỏi vẫn được tính)
+        candidates = [b for b in candidates if b["end"] >= until - 3600 or (request.get("drama") and b["signals"] >= 2)]
     if not candidates:
         return None
     candidates.sort(key=lambda b: -b["end"])
     anchored = [b for b in candidates if request["anchor"] and any(e.get("m") == request["anchor"] for e in b["items"])]
     heated = [b for b in candidates[:3] if b["signals"] > 0]
+    if not heated and request.get("drama"):
+        # Hỏi "vụ chửi nhau nãy" mà mấy đoạn gần nhất chỉ là tán gẫu: lấy vụ nóng gần nhất, không phán bừa đoạn tán gẫu.
+        heated = [b for b in candidates if b["signals"] >= 2][:1]
     main = (anchored or heated or candidates)[0]
     # Vụ cãi hay ngắt quãng (im vài phút rồi cãi tiếp): nối thêm các đoạn sát đó trong cùng kênh.
     gap = (45 if want else 15) * 60
@@ -3063,6 +3089,8 @@ def _court_pick(guild, viewer, here, request, skip_id=0, entries=None):
     if want:
         order = [uid for uid in request["users"] if uid in authors]
         order += [uid for uid in sorted(want, key=lambda u: -tally.get(u, 0)) if uid in authors and uid not in order]
+        if len(order) == 1:
+            order += [uid for uid in sorted(authors, key=lambda u: -tally[u]) if uid not in order][:1]
     else:
         order = sorted(authors, key=lambda u: -tally[u])[:2]
     return lines, {
@@ -3332,23 +3360,40 @@ def asker_voice(author):
     return "Xưng hô với người hỏi: Zun tự xưng \"t\", gọi họ là \"m\"" + (" (hoặc \"boss\")." if author.id == OWNER_ID else ".")
 
 
-def _strong_budget():
-    """Còn lượt gọi model cao trong ngày không (có thì trừ luôn 1 lượt)."""
+def _strong_budget(kind="count"):
+    """Còn lượt gọi model cao trong ngày không (có thì trừ luôn 1 lượt). Toà án + thiện cảm một quỹ, tóm tắt một quỹ riêng."""
     day = _vn(time.time()).strftime("%Y-%m-%d")
     if _court_day["day"] != day:
-        _court_day["day"], _court_day["count"] = day, 0
-    if _court_day["count"] >= COURT_DAILY_CAP:
+        _court_day.update(day=day, count=0, recap=0)
+    if _court_day[kind] >= (RECAP_DAILY_CAP if kind == "recap" else COURT_DAILY_CAP):
         return False
-    _court_day["count"] += 1
+    _court_day[kind] += 1
     return True
 
 
-async def _gemini_strong(messages, models, max_tokens=8000, temperature=0.4, max_keys=4):
-    """Gọi model Gemini cao hơn model chat cho việc hiếm mà cần chuẩn. Trả (chữ, tên model); không được thì ("", "").
+async def _strong_post(session, model, key, body):
+    """Một lượt gọi model cao bằng một key. Trả (chữ, mã HTTP); mã 0 = treo / lỗi mạng, 200 kèm chữ rỗng = bị chặn."""
+    try:
+        async with session.post(f"{GEMINI_API_BASE}/{model}:generateContent", json=body, headers={"x-goog-api-key": key}) as resp:
+            if resp.status != 200:
+                log.info("Model cao %s, key ...%s: lỗi %s", model, key[-4:], resp.status)
+                return "", resp.status
+            data = await resp.json()
+    except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+        log.info("Model cao %s: %s", model, type(exc).__name__)
+        return "", 0
+    candidates = data.get("candidates") or []
+    parts = ((candidates[0].get("content") or {}).get("parts") or []) if candidates else []
+    return clean_answer("".join(p.get("text", "") for p in parts if not p.get("thought"))), 200
 
-    Model cao có hạn mức ngày rất thấp cho mỗi key: key dính 429 ở model này KHÔNG bị cho nghỉ (nó vẫn chạy tốt model
-    chat), chỉ thử key kế; thử quá max_keys key thì sang model kế. Model cao nghĩ thầm nhiều, phần nghĩ trừ vào
-    maxOutputTokens nên phải để trần rộng, không thì chữ trả về rỗng.
+
+async def _gemini_strong(messages, models, max_tokens=8000, temperature=0.4, max_keys=4, deadline=None, stagger=5.0):
+    """Gọi model Gemini cao hơn model chat cho việc cần chuẩn. Trả (chữ, tên model); không được thì ("", "").
+
+    Model cao có hạn mức ngày rất thấp cho mỗi key và hay nghẽn: có key trả lời sau 3 giây, có key báo 503, có key treo
+    cả phút. Nên gọi gối đầu: key đầu chưa trả lời sau `stagger` giây (hoặc báo lỗi) thì gọi thêm key kế, ai xong trước
+    lấy người đó; quá `deadline` giây thì thôi. Key dính 429 ở model này KHÔNG bị cho nghỉ (nó vẫn chạy tốt model chat).
+    Model cao nghĩ thầm nhiều, phần nghĩ trừ vào maxOutputTokens nên phải để trần rộng, không thì chữ trả về rỗng.
     """
     keys = _keys_in_rotation()[:max_keys]
     if not keys or not models:
@@ -3356,28 +3401,33 @@ async def _gemini_strong(messages, models, max_tokens=8000, temperature=0.4, max
     body = _to_gemini_payload(messages)
     body["generationConfig"] = {"temperature": temperature, "maxOutputTokens": max_tokens}
     body["safetySettings"] = _GEMINI_SAFETY
-    timeout = aiohttp.ClientTimeout(total=COURT_TIMEOUT)
-    async with aiohttp.ClientSession(timeout=timeout) as session:
-        for model in models:
-            url = f"{GEMINI_API_BASE}/{model}:generateContent"
-            for key in keys:
-                try:
-                    async with session.post(url, json=body, headers={"x-goog-api-key": key}) as resp:
-                        if resp.status != 200:
-                            log.info("Model cao %s, key ...%s: lỗi %s", model, key[-4:], resp.status)
-                            if resp.status in (400, 500, 503):
-                                break          # lỗi của model, đổi key cũng vậy
-                            continue           # 429 / 403 / 404: key này không dùng được model này, thử key kế
-                        data = await resp.json()
-                except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
-                    log.info("Model cao %s: %s", model, type(exc).__name__)
-                    break
-                candidates = data.get("candidates") or []
-                parts = ((candidates[0].get("content") or {}).get("parts") or []) if candidates else []
-                text = clean_answer("".join(p.get("text", "") for p in parts if not p.get("thought")))
-                if text:
-                    return text, model
-                break                          # rỗng (bị chặn / nghĩ hết lượt chữ): sang model kế
+    total = float(deadline or COURT_TIMEOUT)
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=total)) as session:
+        for index, model in enumerate(models):
+            end = time.monotonic() + (total if index == 0 else min(total, 15.0))
+            waiting, pending, stop, launch_at = list(keys), set(), False, 0.0
+            try:
+                while time.monotonic() < end:
+                    now = time.monotonic()
+                    if waiting and not stop and (not pending or now >= launch_at):
+                        pending.add(asyncio.ensure_future(_strong_post(session, model, waiting.pop(0), body)))
+                        launch_at = now + stagger
+                    if not pending:
+                        break
+                    more = bool(waiting) and not stop
+                    wait_s = min(end - now, launch_at - now) if more else end - now
+                    done, pending = await asyncio.wait(pending, timeout=max(0.05, wait_s), return_when=asyncio.FIRST_COMPLETED)
+                    for task in done:
+                        text, status = task.result()
+                        if text:
+                            return text, model
+                        if status in (200, 400):
+                            stop = True            # bị chặn / request sai: đổi key cũng vậy, sang model kế
+                        else:
+                            launch_at = 0.0        # 503 / 429 / treo: thử key kế ngay
+            finally:
+                for task in pending:
+                    task.cancel()
     return "", ""
 
 
@@ -3457,7 +3507,7 @@ async def court_judge(message, prompt, request, picked):
     if raw:
         court_stats["strong"] += 1
     else:
-        raw = await _claude(messages, max_tokens=1100, temperature=0.2, owner=asker.id in VIP_IDS)
+        raw = await _claude(messages, max_tokens=1100, temperature=0.2)
         used = "model chat"
         court_stats["plain"] += 1
     parsed = _court_parse(raw, authors)
@@ -5022,10 +5072,10 @@ async def human_mod_line(message, prompt, done, fallback, rule=None, label="Zun 
             text = _ANY_TAG_RE.sub("", clean_answer(raw) or "").replace("✅", "").strip()
             return keep_their_words(prompt, (text.splitlines() or [""])[0].strip()[:220])
 
-        line = tidy(await _claude(ask, max_tokens=90, temperature=0.95, owner=is_owner(message.author), zai_model=ZAI_CHAT_MODEL))
+        line = tidy(await _claude(ask, max_tokens=90, temperature=0.95))
         allowed = f"{prompt} {done}"
         if scrub_han(line, allowed) != line:
-            # Model (GLM) chêm chữ Trung vào câu Việt: bắt viết lại 1 lần, vẫn lẫn thì lọc thẳng chữ đó ra.
+            # Model chêm chữ Trung vào câu Việt: bắt viết lại 1 lần, vẫn lẫn thì lọc thẳng chữ đó ra.
             log.info("Câu sau khi làm việc lẫn chữ Hán, bắt viết lại: %r", line[:80])
             again = ""
             try:
@@ -5035,7 +5085,7 @@ async def human_mod_line(message, prompt, done, fallback, rule=None, label="Zun 
                         {"role": "user", "content": "Câu trên bị lẫn chữ Trung Quốc. Viết lại đúng ý đó bằng THUẦN tiếng Việt, "
                                                     "vẫn 1 câu ngắn, tuyệt đối không ký tự Hán/Trung/Nhật."},
                     ],
-                    max_tokens=90, temperature=0.6, owner=is_owner(message.author), zai_model=ZAI_CHAT_MODEL,
+                    max_tokens=90, temperature=0.6,
                 ))
             except Exception:
                 again = ""
@@ -5440,7 +5490,7 @@ async def remind_line(item, late):
     fallback = (f"tới giờ {text} rồi kìa" if text else "tới giờ m hẹn rồi kìa")
     if uid in RESPECTED:
         fallback = f"tới giờ {text} rồi {RESPECTED[uid][1]} ơi" if text else f"tới giờ {RESPECTED[uid][1]} hẹn rồi ạ"
-    if not (gemini_keys_available() or (uid in VIP_IDS and ZAI_API_KEY)):
+    if not gemini_keys_available():
         return fallback
     record = get_person(uid, create=False)
     name = (record or {}).get("name") or "người đó"
@@ -5460,7 +5510,7 @@ async def remind_line(item, late):
                  + "\n\n" + rule + ("\n\n" + person_rule if person_rule else "")},
                 {"role": "user", "content": f"[Tới giờ rồi, Zun nhắc {name}]"},
             ],
-            max_tokens=80, temperature=0.9, owner=uid in VIP_IDS, zai_model=ZAI_CHAT_MODEL,
+            max_tokens=80, temperature=0.9,
         )
         line = _ANY_TAG_RE.sub("", clean_answer(raw) or "").replace("✅", "").strip()
         line = (line.splitlines() or [""])[0].strip()[:300]
@@ -6031,7 +6081,7 @@ def affection_score(user_id):
 
 async def affection_line(guild_id, user, score, notes):
     fallback = f"{score}/100"
-    if not (gemini_keys_available() or (user.id in VIP_IDS and ZAI_API_KEY)):
+    if not gemini_keys_available():
         return fallback
     rule = (
         f"[{plain_name(user.display_name)} hỏi Zun quý họ cỡ nào. Số THẬT: {score}/100 ({notes}). Trả lời 1–2 câu ngắn đúng giọng Zun "
@@ -6046,7 +6096,7 @@ async def affection_line(guild_id, user, score, notes):
                  + "\n\n" + rule + ("\n\n" + person_rule if person_rule else "")},
                 {"role": "user", "content": "m quý t cỡ nào"},
             ],
-            max_tokens=110, temperature=0.9, owner=user.id in VIP_IDS, zai_model=ZAI_CHAT_MODEL,
+            max_tokens=110, temperature=0.9,
         )
         line = _ANY_TAG_RE.sub("", clean_answer(raw) or "").strip()[:400]
         if line and str(score) in line:
@@ -9477,9 +9527,7 @@ def gemini_keys_available():
 
 
 def ai_available_for(user):
-    """VIP (boss + 2 người yêu) có GLM z.ai riêng nên không phụ thuộc Gemini; người khác hết key Gemini là hết dùng."""
-    if user is not None and getattr(user, "id", None) in VIP_IDS and ZAI_API_KEY:
-        return True
+    """Ai cũng chạy chung bộ key Gemini: hết key là hết dùng, kể cả boss."""
     return gemini_keys_available()
 
 
@@ -9528,64 +9576,6 @@ def _to_gemini_payload(messages):
     return body
 
 
-def _to_openai_payload(messages):
-    """Đổi list {role, content} (block Anthropic) sang messages OpenAI-compatible cho z.ai.
-
-    Ảnh chuyển thành image_url data-url (model vision đọc được, model text thì z.ai tự bỏ/lỗi
-    -> caller rơi về Gemini).
-    """
-    out = []
-    for m in messages:
-        content = m["content"]
-        if isinstance(content, str):
-            out.append({"role": m["role"], "content": content})
-            continue
-        parts = []
-        for block in content:
-            if block.get("type") == "text":
-                parts.append({"type": "text", "text": block.get("text", "")})
-            elif block.get("type") == "image":
-                src = block.get("source", {})
-                if src.get("data"):
-                    parts.append({"type": "image_url", "image_url": {
-                        "url": f"data:{src.get('media_type', 'image/png')};base64,{src['data']}",
-                    }})
-        out.append({"role": m["role"], "content": parts})
-    return out
-
-
-async def _zai(messages, max_tokens=CHAT_MAX_TOKENS, temperature=0.85, model=None):
-    """Gọi GLM của z.ai (chỉ dành cho chủ bot). Lỗi thì raise để caller rơi về Gemini."""
-    use_model = model or ZAI_MODEL
-    # Tin có ảnh -> model text của GLM không đọc được, tự chuyển qua model VISION.
-    if any(
-        isinstance(m.get("content"), list)
-        and any(isinstance(b, dict) and b.get("type") == "image" for b in m["content"])
-        for m in messages
-    ):
-        use_model = ZAI_VISION_MODEL
-    body = {
-        "model": use_model,
-        "messages": _to_openai_payload(messages),
-        # Thinking BẬT (mặc định GLM) và token NGHĨ THẦM trừ thẳng vào max_tokens: cap 600
-        # của chat là nó nghĩ hết sạch budget, content về RỖNG -> bot rơi vào câu fallback
-        # "gì v/sao" nghe ngu. Nới đủ chỗ nghĩ + trả lời; tiền tính theo token thật dùng.
-        "max_tokens": max(max_tokens, 4096),
-        "temperature": temperature,
-    }
-    headers = {"Authorization": f"Bearer {ZAI_API_KEY}"}
-    timeout = aiohttp.ClientTimeout(total=ZAI_TIMEOUT)
-    async with aiohttp.ClientSession(timeout=timeout) as session:
-        async with session.post(ZAI_API_URL, json=body, headers=headers) as resp:
-            resp.raise_for_status()
-            data = await resp.json()
-    choices = data.get("choices") or []
-    if not choices:
-        return ""
-    text = ((choices[0].get("message") or {}).get("content")) or ""
-    return clean_answer(text)
-
-
 # Bot cà khịa nhẹ; nới bộ lọc để đừng chặn oan, nhưng vẫn giữ mức chặn cao cho nội dung nặng.
 _GEMINI_SAFETY = [
     {"category": c, "threshold": "BLOCK_ONLY_HIGH"} for c in (
@@ -9595,20 +9585,12 @@ _GEMINI_SAFETY = [
 ]
 
 
-async def _claude(messages, max_tokens=CHAT_MAX_TOKENS, temperature=0.85, thinking_budget=0, model=None, owner=False, zai_model=None,
-                  safety_off=False):
+async def _claude(messages, max_tokens=CHAT_MAX_TOKENS, temperature=0.85, thinking_budget=0, model=None, safety_off=False):
     """Gọi Gemini API, xoay qua các key. Tên hàm giữ nguyên cho khỏi sửa nơi gọi.
 
     thinking_budget bỏ (Gemini flash không có). Hết sạch key -> AllKeysExhaustedError.
-    owner=True: chủ bot chat -> dùng GLM z.ai riêng, không đốt key Gemini của mọi người;
-    GLM lỗi mới rơi về Gemini.
     """
     global _gemini_key_index
-    if owner and ZAI_API_KEY:
-        try:
-            return await _zai(messages, max_tokens=max_tokens, temperature=temperature, model=zai_model)
-        except Exception as exc:
-            log.warning("z.ai GLM lỗi (%s), chủ bot tạm rơi về Gemini", type(exc).__name__)
     keys = _keys_in_rotation()
     if not keys:
         raise AllKeysExhaustedError()
@@ -9670,14 +9652,14 @@ async def _claude(messages, max_tokens=CHAT_MAX_TOKENS, temperature=0.85, thinki
     raise AllKeysExhaustedError()
 
 
-# Chữ Hán/Nhật/Hàn: GLM hay lẫn vào câu Việt, phải lọc sạch.
+# Chữ Hán/Nhật/Hàn: model có lúc lẫn vào câu Việt, phải lọc sạch.
 _CJK_RE = re.compile(r"[⺀-鿿぀-ヿ가-힯豈-﫿]")
 _HAN_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
 _FOREIGN_ASK_RE = re.compile(r"(?i)ti[eế]ng\s+(?:trung|hoa|h[aá]n|nh[aậ]t|h[aà]n)|chinese|japanese|korean|kanji|ch[uữ]\s+h[aá]n|d[iị]ch")
 
 
 def scrub_han(text, allowed=""):
-    """Bỏ chữ Hán model tự chêm vào câu Việt (GLM hay bị). Chữ nào có sẵn trong allowed (tên kênh, tên người, câu người
+    """Bỏ chữ Hán model tự chêm vào câu Việt. Chữ nào có sẵn trong allowed (tên kênh, tên người, câu người
     ta gõ) thì giữ nguyên."""
     if not text or not _HAN_RE.search(text):
         return text
@@ -10392,7 +10374,7 @@ async def ai_chat(gid, key, prompt, extra_context="", user_name="", image_blocks
     channel_id = key[0]
     is_girlfriend = key[1] == GIRLFRIEND_ID
     is_owner_chat = key[1] == OWNER_ID  # chỉ boss mới ăn BOSS MODE
-    is_vip_chat = key[1] in VIP_IDS    # boss + 2 người yêu -> chạy GLM z.ai riêng
+    is_vip_chat = key[1] in VIP_IDS    # boss + 2 người yêu
     user_name = plain_name(user_name) if user_name else ""
     if user_name:
         known = get_person(key[1], user_name)  # có bản ghi trí nhớ ngay từ lượt đầu
@@ -10505,10 +10487,9 @@ async def ai_chat(gid, key, prompt, extra_context="", user_name="", image_blocks
         # Boss hỏi là trả lời tuyệt đối, đè lên mọi rule cà khịa/né phía trên.
         chat_rule += "\n\n" + OWNER_MODE_PROMPT
         # Thông tin runtime thật để boss hỏi "đang sài api j" là đáp chuẩn, không phải đoán.
-        zai_state = f"model {ZAI_CHAT_MODEL} (đang bật)" if ZAI_API_KEY else f"model {ZAI_CHAT_MODEL} (chưa có key, boss tạm chạy Gemini)"
         chat_rule += (
-            f"\n[Thông tin thật về chính bot, chỉ nói khi boss hỏi: chat của mọi người chạy Gemini API "
-            f"model {GEMINI_MODEL} với {len(GEMINI_KEYS)} key xoay vòng; chat của boss chạy GLM z.ai {zai_state}; "
+            f"\n[Thông tin thật về chính bot, chỉ nói khi boss hỏi: mọi lượt chat chạy Gemini API "
+            f"model {GEMINI_MODEL} với {len(GEMINI_KEYS)} key xoay vòng, boss cũng chạy chung bộ key đó; "
             "bot viết bằng discord.py (Python), chạy trên Render. Với người KHÁC hỏi thì chỉ nói chung chung "
             "'bot discord chat thôi', không tiết lộ model/hạ tầng. Không bao giờ dán key/token ra chat.]"
         )
@@ -10740,8 +10721,6 @@ async def ai_chat(gid, key, prompt, extra_context="", user_name="", image_blocks
             chat_rule += "\n" + mood_hint
     messages = [{"role": "system", "content": build_system(gid, is_girlfriend) + "\n\n" + chat_rule}]
     history = list(memory[key])
-    if is_owner_chat:
-        history = history[-24:]  # GLM tính tiền theo input: cắt memory 60 -> 24 tin cho đỡ đốt token
     messages += history
     context_parts = [part for part in (recent_context, extra_context, web_block) if part]
     speaker = "Nấm" if is_girlfriend else (user_name or "user")
@@ -10778,7 +10757,7 @@ async def ai_chat(gid, key, prompt, extra_context="", user_name="", image_blocks
     else:
         temperature = 0.8
     thinking_budget = CODE_THINKING_BUDGET if code_mode else (OWNER_THINKING_BUDGET if force_thinking else 0)
-    answer = await _claude(messages, max_tokens, temperature, thinking_budget, owner=is_vip_chat, zai_model=ZAI_CHAT_MODEL)
+    answer = await _claude(messages, max_tokens, temperature, thinking_budget)
 
     if not code_mode:
         # Người ta vừa giảng nghĩa một từ: ghi vào sổ từ lóng. Zun định hỏi ngược "là gì": tra mạng trước đã.
@@ -10788,7 +10767,7 @@ async def ai_chat(gid, key, prompt, extra_context="", user_name="", image_blocks
             try:
                 answer = await slang_web_retry(
                     gid, key, prompt, answer, messages,
-                    lambda msgs: _claude(msgs, max_tokens, 0.5, 0, owner=is_vip_chat, zai_model=ZAI_CHAT_MODEL),
+                    lambda msgs: _claude(msgs, max_tokens, 0.5, 0),
                 )
             except Exception as exc:
                 log.warning("Tra từ lóng lỗi (%s), giữ câu cũ", type(exc).__name__)
@@ -10806,7 +10785,7 @@ async def ai_chat(gid, key, prompt, extra_context="", user_name="", image_blocks
                             "và đuổi đi, bằng lời của Zun. Chỉ xuất câu đó."
                         )},
                     ],
-                    60, 0.8, 0, zai_model=ZAI_CHAT_MODEL,
+                    60, 0.8, 0,
                 )
                 again = _ANY_TAG_RE.sub("", strip_meta_reasoning(again) or "").strip()
                 if again:
@@ -10836,7 +10815,7 @@ async def ai_chat(gid, key, prompt, extra_context="", user_name="", image_blocks
                 ),
             },
         ]
-        answer = await _claude(repair_messages, CODE_MAX_TOKENS, 0.45, CODE_THINKING_BUDGET, owner=is_vip_chat, zai_model=ZAI_CHAT_MODEL)
+        answer = await _claude(repair_messages, CODE_MAX_TOKENS, 0.45, CODE_THINKING_BUDGET)
 
     # Model phun THOUGHT/phân tích thay vì lời chat: cắt meta, nếu vẫn hỏng thì hỏi lại 1 lần cực gắt.
     # _CJK_RE: chữ Hán/Nhật/Hàn không bao giờ thuộc câu tiếng Việt của Zun.
@@ -10851,12 +10830,12 @@ async def ai_chat(gid, key, prompt, extra_context="", user_name="", image_blocks
                 )},
             ]
             try:
-                retry = await _claude(retry_messages, CHAT_MAX_TOKENS, 0.7, 0, owner=is_vip_chat, zai_model=ZAI_CHAT_MODEL)
+                retry = await _claude(retry_messages, CHAT_MAX_TOKENS, 0.7, 0)
                 retry = strip_meta_reasoning(retry)
                 cleaned = retry if (retry and not looks_like_meta(retry)) else ""
             except Exception:
                 cleaned = ""
-        # GLM (model Trung) thỉnh thoảng lẫn chữ Hán vào câu Việt ("t又不是 chó") -> bắt viết lại,
+        # Model thỉnh thoảng lẫn chữ Hán vào câu Việt ("t又不是 chó") -> bắt viết lại,
         # kẹt quá thì lọc thẳng ký tự Hán ra.
         if cleaned and _CJK_RE.search(cleaned):
             fix_messages = messages + [
@@ -10868,7 +10847,7 @@ async def ai_chat(gid, key, prompt, extra_context="", user_name="", image_blocks
             ]
             try:
                 refix = strip_meta_reasoning(
-                    await _claude(fix_messages, CHAT_MAX_TOKENS, 0.5, 0, owner=is_vip_chat, zai_model=ZAI_CHAT_MODEL)
+                    await _claude(fix_messages, CHAT_MAX_TOKENS, 0.5, 0)
                 )
             except Exception:
                 refix = ""
@@ -10888,7 +10867,7 @@ async def ai_chat(gid, key, prompt, extra_context="", user_name="", image_blocks
                         "đúng 1 câu đốp cụt, tỉnh bơ, đúng xưng hô: nhận chữ đó về mình hoặc dìm lại nó bằng chính điều nó vừa nói, "
                         "tuyệt đối không khen nó. Chỉ xuất câu đó."
                     )},
-                ], CHAT_MAX_TOKENS, 0.8, 0, zai_model=ZAI_CHAT_MODEL))
+                ], CHAT_MAX_TOKENS, 0.8, 0))
             except Exception:
                 redo = ""
             if redo and not looks_like_meta(redo) and not praises_rival(prompt, redo):
@@ -10904,7 +10883,7 @@ async def ai_chat(gid, key, prompt, extra_context="", user_name="", image_blocks
                         "vẫn trả lời đúng điều boss vừa nói, giọng t–m bình thường, bỏ hẳn chữ hạ thấp boss; boss chê Zun thì nhận "
                         "và hỏi gọn sai chỗ nào để sửa. Nếu câu trên KHÔNG hề nhắm vào boss thì chép lại y nguyên. Chỉ xuất câu đó."
                     )},
-                ], CHAT_MAX_TOKENS, 0.6, 0, owner=is_vip_chat, zai_model=ZAI_CHAT_MODEL))
+                ], CHAT_MAX_TOKENS, 0.6, 0))
             except Exception:
                 redo = ""
             if redo and not looks_like_meta(redo) and not insults_boss(redo, prompt):
@@ -11761,7 +11740,7 @@ async def on_message(message):
     # Câu chửi ngắn: để model tự đốp cho tự nhiên, không lặp; lỗi mới rơi về câu cứng.
     if is_short_insult(prompt):
         if not ai_available_for(message.author):
-            return  # hết key thì im (chủ bot có GLM riêng nên vẫn chạy)
+            return  # hết key thì im
         if on_quick_cooldown(message.channel.id, message.author.id):
             try:
                 await message.add_reaction("⏳")
@@ -11782,7 +11761,7 @@ async def on_message(message):
         return
 
     if not ai_available_for(message.author):
-        return  # hết sạch key thì bot im với mọi người; chủ bot vẫn chạy bằng GLM z.ai
+        return  # hết sạch key thì bot im
 
     if on_cooldown(message.author.id, message.channel.id):
         await message.add_reaction("⏳")
@@ -12181,7 +12160,7 @@ ADMIN_INTENT_PROMPT = (
 
 
 # Tin có mùi lệnh admin mới đáng gọi AI trích lệnh; tán gẫu thuần ("ok ok", "gay") thì khỏi,
-# tiết kiệm 1 lượt GLM mỗi tin. Tin ping/reply người khác trong phiên vẫn luôn được phân tích.
+# tiết kiệm 1 lượt AI mỗi tin. Tin ping/reply người khác trong phiên vẫn luôn được phân tích.
 ADMIN_HINT_RE = re.compile(
     r"(?i)(mute|unmute|\bban\b|unban|kick|timeout|role|slowmode|invite"
     r"|mời|\blink\b|tạo|xóa|xoá|đổi|rename|chuyển|danh mục|kênh|tab|câm|\bđá\b|đuổi"
@@ -14145,8 +14124,6 @@ async def parse_owner_admin_actions(message, prompt, ref=None, pending=None):
             ],
             max_tokens=700,
             temperature=0,
-            owner=owner,
-            zai_model=ZAI_ADMIN_MODEL,
             safety_off=True,
         )
 
@@ -14157,7 +14134,7 @@ async def parse_owner_admin_actions(message, prompt, ref=None, pending=None):
         log.warning("Admin parse: quá %ss chưa xong, hỏi lại bằng Gemini", ADMIN_PARSE_TIMEOUT)
     data = _extract_json_object(raw)
     if not isinstance(data, dict) and gemini_keys_available():
-        # GLM chậm / trả cụt (từng ra mỗi dấu ```): hỏi lại Gemini một lần chứ không bỏ lệnh của người ta.
+        # Model chậm / trả cụt (từng ra mỗi dấu ```): hỏi lại một lần chứ không bỏ lệnh của người ta.
         log.info("Admin parse: không ra JSON (raw=%r), hỏi lại bằng Gemini", (raw or "")[:120])
         try:
             raw = await ask(False)
