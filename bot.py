@@ -11210,51 +11210,6 @@ async def analyze_discord_bot(message, target):
     )
 
 
-# ==================== TẠM: IN SỔ GHI RA LOG MỘT LẦN (chủ bot nhờ đọc lại, xong thì gỡ) ====================
-def _dump_entry(entry):
-    when = _vn(entry["t"]).strftime("%d %H:%M:%S")
-    where = f"#{entry['cn']}" if entry.get("cn") else ""
-    if entry.get("k") != "m":
-        return f"{when} ★ {entry.get('x', '')} {where}".strip()
-    who = f"{entry.get('n', '?')}[{str(entry.get('u', 0))[-4:]}{'bot' if entry.get('b') else ''}]"
-    extra = "".join((
-        f" {{rep {entry['r']}}}" if entry.get("r") else "",
-        f" {{{entry['a']}}}" if entry.get("a") else "",
-        f" {{sửa: {entry['e']}}}" if entry.get("e") else "",
-        f" {{XOÁ {_vn(entry['d']).strftime('%H:%M:%S')}}}" if entry.get("d") else "",
-    ))
-    return f"{when} {where} {who}: {entry.get('x', '')}{extra}"
-
-
-async def _dump_server_log_once():
-    watch = set(RESPECTED)
-    if time.time() > datetime.datetime(2027, 1, 1, tzinfo=VN_TZ).timestamp():
-        return                                  # tự hết tác dụng, lỡ quên gỡ thì cũng không in lại
-    since = datetime.datetime(2026, 12, 28, 12, 0, tzinfo=VN_TZ).timestamp()
-    for gid, items in list(server_log.items()):
-        items = [e for e in items if e["t"] >= since]
-        if not items:
-            continue
-        guild = bot.get_guild(gid)
-        hit = any(e.get("u") in watch for e in items)
-        log.info("NKTONG server %s (%s), %s dòng, từ %s tới %s, có Vy/Hiếu: %s", gid, guild.name if guild else "bot KHÔNG còn ở trong",
-                 len(items), _vn(items[0]["t"]).strftime("%d/%m %H:%M:%S"), _vn(items[-1]["t"]).strftime("%d/%m %H:%M:%S"), hit)
-        if not hit:
-            continue
-        chunk, size, index = [], 0, 0
-        for entry in items + [None]:
-            row = _dump_entry(entry) if entry else ""
-            if chunk and (entry is None or size + len(row) > 1000):
-                index += 1
-                log.info("NK%s-%04d %s", str(gid)[-3:], index, " ¦ ".join(chunk))
-                chunk, size = [], 0
-                await asyncio.sleep(0.04)
-            if entry:
-                chunk.append(row)
-                size += len(row) + 3
-        log.info("NKHET server %s: %s khúc", gid, index)
-
-
 # ==================== EVENTS ====================
 _synced = False
 
@@ -11290,10 +11245,6 @@ async def on_ready():
                 log.info("Đọc sổ ghi: nhớ thêm tên thật của %s người", named)
         except Exception as exc:
             log.warning("Đọc tên thật từ sổ ghi lỗi (%s)", type(exc).__name__)
-        try:
-            await _dump_server_log_once()
-        except Exception as exc:
-            log.warning("In sổ ghi lỗi (%s: %s)", type(exc).__name__, exc)
         asyncio.create_task(game_backup_loop())
         asyncio.create_task(web_selfcheck())
         asyncio.create_task(reminder_loop())
